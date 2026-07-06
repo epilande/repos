@@ -193,6 +193,10 @@ export async function ciFetch(options: FetchOptions): Promise<void> {
   }
 
   console.log(`Fetched: ${successful.length}  Errors: ${errors.length}`);
+
+  if (errors.length > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Pull ─────────────────────────────────────────────────────────
@@ -278,6 +282,10 @@ export async function ciPull(options: UpdateOptions): Promise<void> {
   console.log(
     `Updated: ${updated}  Up-to-date: ${upToDate}  Skipped: ${skipped}  Errors: ${errors}`,
   );
+
+  if (errors > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Diff ─────────────────────────────────────────────────────────
@@ -373,6 +381,10 @@ export async function ciCheckout(options: CheckoutOptions): Promise<void> {
   console.log(
     `Switched: ${switched}  Created: ${created}  Skipped: ${skipped}  Not found: ${notFound}  Errors: ${errors}`,
   );
+
+  if (errors > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Exec ─────────────────────────────────────────────────────────
@@ -404,6 +416,10 @@ export async function ciExec(options: ExecOptions): Promise<void> {
   const failed = results.filter((r) => !r.success).length;
   console.log();
   console.log(`Successful: ${successful}  Failed: ${failed}`);
+
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Clean ────────────────────────────────────────────────────────
@@ -456,6 +472,10 @@ export async function ciClean(options: CleanupOptions): Promise<void> {
   const failed = results.filter((r) => !r.success).length;
   console.log();
   console.log(`Cleaned: ${successful}  Failed: ${failed}`);
+
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Clone ───────────────────────────────────────────────────────
@@ -536,6 +556,10 @@ export async function ciClone(options: CloneOptions): Promise<void> {
   console.log(
     `Cloned: ${cloned}  Pulled: ${pulled}${skippedSegment}  Failed: ${failed}`,
   );
+
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
 }
 
 // ── Config ───────────────────────────────────────────────────────
