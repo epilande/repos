@@ -150,6 +150,31 @@ describe("repos.ts", () => {
       const filtered = filterRepos(repos, "api-??????");
       expect(filtered).toHaveLength(2);
     });
+
+    test("treats literal dots as literal, not wildcard", async () => {
+      const dotRepos = ["/path/to/api.b", "/path/to/apiXb"];
+      const filtered = filterRepos(dotRepos, "api.b");
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0]).toContain("api.b");
+    });
+
+    test("does not throw and matches literally for regex special characters", async () => {
+      const specialRepos = [
+        "/path/to/repo[",
+        "/path/to/repo(1)",
+        "/path/to/repo+plus",
+      ];
+
+      expect(() => filterRepos(specialRepos, "repo[")).not.toThrow();
+      expect(filterRepos(specialRepos, "repo[")).toHaveLength(1);
+      expect(filterRepos(specialRepos, "repo[")[0]).toContain("repo[");
+
+      expect(filterRepos(specialRepos, "repo(1)")).toHaveLength(1);
+      expect(filterRepos(specialRepos, "repo(1)")[0]).toContain("repo(1)");
+
+      expect(filterRepos(specialRepos, "repo+plus")).toHaveLength(1);
+      expect(filterRepos(specialRepos, "repo+plus")[0]).toContain("repo+plus");
+    });
   });
 
   describe("getAllRepoStatuses", () => {

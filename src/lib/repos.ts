@@ -28,8 +28,9 @@ export async function findRepos(
 
 export function filterRepos(repos: string[], pattern: string): string[] {
   const regexPattern = pattern
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\\\*/g, ".*")
+    .replace(/\\\?/g, ".");
 
   const regex = new RegExp(`^${regexPattern}$`, "i");
 
