@@ -37,9 +37,6 @@
     "react-devtools-core": "7.0.1",
     "typescript": "^5.5.0"
   },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
-  },
   "keywords": [
     "cli",
     "git",
@@ -47,6 +44,14 @@
     "monorepo",
     "github"
   ],
-  "author": "",
-  "license": "MIT"
+  "author": "Emmanuel Pilande",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/epilande/repos.git"
+  },
+  "homepage": "https://github.com/epilande/repos#readme",
+  "bugs": {
+    "url": "https://github.com/epilande/repos/issues"
+  }
 }
