@@ -4,7 +4,7 @@ import { isGitRepo, getRepoStatus } from "./git.js";
 import type { RepoStatus } from "../types.js";
 
 export async function findRepos(
-  basePath: string = process.cwd()
+  basePath: string = process.cwd(),
 ): Promise<string[]> {
   const repos: string[] = [];
 
@@ -20,16 +20,33 @@ export async function findRepos(
         repos.push(fullPath);
       }
     }
-  } catch {
-  }
+  } catch {}
 
   return repos.sort();
 }
 
+export async function discoverRepos(options: {
+  basePath?: string;
+  filter?: string;
+}): Promise<string[]> {
+  let repoPaths = await findRepos(options.basePath);
+
+  if (repoPaths.length === 0) {
+    throw new Error("No repositories found in current directory");
+  }
+
+  if (options.filter) {
+    repoPaths = filterRepos(repoPaths, options.filter);
+    if (repoPaths.length === 0) {
+      throw new Error(`No repositories match pattern: ${options.filter}`);
+    }
+  }
+
+  return repoPaths;
+}
+
 export function filterRepos(repos: string[], pattern: string): string[] {
-  const regexPattern = pattern
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
+  const regexPattern = pattern.replace(/\*/g, ".*").replace(/\?/g, ".");
 
   const regex = new RegExp(`^${regexPattern}$`, "i");
 
@@ -40,7 +57,7 @@ export function filterRepos(repos: string[], pattern: string): string[] {
 }
 
 export async function getAllRepoStatuses(
-  repos: string[]
+  repos: string[],
 ): Promise<RepoStatus[]> {
   const statuses = await Promise.all(repos.map(getRepoStatus));
   return statuses;
@@ -64,7 +81,7 @@ export async function runParallel<T, U>(
   operation: (item: U, index: number) => Promise<T>,
   concurrency: number = 10,
   onProgress?: (completed: number, total: number) => void,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
 ): Promise<{ results: T[]; cancelled: boolean }> {
   const results: T[] = [];
   let completed = 0;
@@ -94,4 +111,3 @@ export async function runParallel<T, U>(
 
   return { results, cancelled };
 }
-
