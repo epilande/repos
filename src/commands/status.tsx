@@ -1,14 +1,21 @@
-import React, { useState, useEffect, useRef } from "react";
-import { render, Box, Text, useInput } from "ink";
-import Spinner from "ink-spinner";
-import { findRepos, filterRepos, runParallel } from "../lib/repos.js";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { render, Box, Text } from "ink";
+import { discoverRepos } from "../lib/repos.js";
 import { fetchRepo, getRepoStatus } from "../lib/git.js";
 import { loadConfig } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
+import { useParallelRun } from "../hooks/useParallelRun.js";
+import { useCommandLifecycle } from "../hooks/useCommandLifecycle.js";
 import { StatusTable, StatusSummary } from "../components/StatusTable.js";
-import { ProgressBar } from "../components/ProgressBar.js";
 import { Divider } from "../components/Divider.js";
+import { ResultList } from "../components/RepoList.js";
 import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
+import {
+  OperationHeader,
+  FindingView,
+  ErrorView,
+  OperationProgress,
+} from "../components/OperationView.js";
 import type {
   StatusOptions,
   RepoStatus,
@@ -23,50 +30,6 @@ type Phase =
   | "done"
   | "cancelled";
 
-function ErrorRow({ result }: { result: RepoOperationResult }) {
-  return (
-    <Box>
-      <Box width={3}>
-        <Text color="red">✗</Text>
-      </Box>
-      <Box width={28}>
-        <Text>
-          {result.name.slice(0, 26)}
-          {result.name.length > 26 ? "…" : ""}
-        </Text>
-      </Box>
-      <Box width={16}>
-        <Text color="red">error</Text>
-      </Box>
-      {result.error && <Text dimColor>({result.error})</Text>}
-    </Box>
-  );
-}
-
-function ErrorsTable({
-  errors,
-  maxShow = 8,
-}: {
-  errors: RepoOperationResult[];
-  maxShow?: number;
-}) {
-  if (errors.length === 0) return null;
-
-  return (
-    <Box flexDirection="column" marginBottom={1}>
-      <Text color="red" bold>
-        Errors ({errors.length}):
-      </Text>
-      {errors.slice(0, maxShow).map((r) => (
-        <ErrorRow key={r.name} result={r} />
-      ))}
-      {errors.length > maxShow && (
-        <Text dimColor> ... and {errors.length - maxShow} more</Text>
-      )}
-    </Box>
-  );
-}
-
 interface StatusAppProps {
   options: StatusOptions;
   onComplete?: () => void;
@@ -74,62 +37,54 @@ interface StatusAppProps {
 
 export function StatusApp({ options, onComplete }: StatusAppProps) {
   const [phase, setPhase] = useState<Phase>("finding");
-  const [repos, setRepos] = useState<RepoStatus[]>([]);
   const [repoCount, setRepoCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
-  const [fetchErrors, setFetchErrors] = useState<RepoOperationResult[]>([]);
   const [parallel, setParallel] = useState(10);
-  const [startTime, setStartTime] = useState(Date.now());
-  const cancelledRef = useRef(false);
+  const [startTime] = useState(Date.now());
+  const fetchRun = useParallelRun<RepoOperationResult>();
+  const statusRun = useParallelRun<RepoStatus>();
+
+  const repos = statusRun.results;
+  const fetchErrors = useMemo(
+    () => fetchRun.results.filter((r) => !r.success),
+    [fetchRun.results],
+  );
+
+  const {
+    run: runFetchPass,
+    isCancelRequested,
+    isMounted,
+    requestCancel: requestFetchCancel,
+  } = fetchRun;
+  const { run: runStatusPass, requestCancel: requestStatusCancel } = statusRun;
 
   useEffect(() => {
     async function loadStatus() {
       try {
-        setStartTime(Date.now());
-
-        let repoPaths = await findRepos(options.basePath);
-
-        if (repoPaths.length === 0) {
-          setError("No repositories found in current directory");
-          setPhase("done");
-          return;
-        }
-
-        if (options.filter) {
-          repoPaths = filterRepos(repoPaths, options.filter);
-          if (repoPaths.length === 0) {
-            setError(`No repositories match pattern: ${options.filter}`);
-            setPhase("done");
-            return;
-          }
-        }
+        const repoPaths = await discoverRepos({
+          basePath: options.basePath,
+          filter: options.filter,
+        });
 
         const config = await loadConfig();
         const concurrency = config.parallel ?? 10;
+        if (!isMounted()) return;
         setParallel(concurrency);
         setRepoCount(repoPaths.length);
-        setProgress({ completed: 0, total: repoPaths.length });
+
+        if (isCancelRequested()) {
+          setPhase("cancelled");
+          return;
+        }
 
         if (options.fetch) {
           setPhase("fetching");
-          const errors: RepoOperationResult[] = [];
-
-          const { cancelled } = await runParallel(
+          const { cancelled } = await runFetchPass(
             repoPaths,
-            async (repoPath) => {
-              const result = await fetchRepo(repoPath);
-              if (!result.success) {
-                errors.push(result);
-                setFetchErrors([...errors]);
-              }
-              return result;
-            },
+            (repoPath) => fetchRepo(repoPath),
             concurrency,
-            (completed, total) => setProgress({ completed, total }),
-            () => cancelledRef.current,
           );
-
+          if (!isMounted()) return;
           if (cancelled) {
             setPhase("cancelled");
             return;
@@ -137,63 +92,62 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
         }
 
         setPhase("checking");
-        setProgress({ completed: 0, total: repoPaths.length });
-
-        const { results: statuses, cancelled: statusCancelled } =
-          await runParallel(
-            repoPaths,
-            async (repoPath) => getRepoStatus(repoPath),
-            concurrency,
-            (completed, total) => setProgress({ completed, total }),
-            () => cancelledRef.current,
-          );
-
-        if (statusCancelled) {
-          setRepos(statuses.filter(Boolean));
-          setPhase("cancelled");
-          return;
-        }
-
-        setRepos(statuses);
-        setPhase("done");
+        const { cancelled } = await runStatusPass(
+          repoPaths,
+          (repoPath) => getRepoStatus(repoPath),
+          concurrency,
+        );
+        if (!isMounted()) return;
+        setPhase(cancelled ? "cancelled" : "done");
       } catch (err) {
+        if (!isMounted()) return;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("done");
       }
     }
 
     loadStatus();
-  }, [options.filter, options.fetch, options.basePath]);
+  }, [
+    options.filter,
+    options.fetch,
+    options.basePath,
+    runFetchPass,
+    runStatusPass,
+    isCancelRequested,
+    isMounted,
+  ]);
 
-  useInput(
-    (input, key) => {
-      if (key.escape) {
-        if (
-          phase === "finding" ||
-          phase === "fetching" ||
-          phase === "checking"
-        ) {
-          cancelledRef.current = true;
-          setPhase("cancelling");
-        } else if ((phase === "done" || phase === "cancelled") && onComplete) {
-          onComplete();
-        }
-      } else if (
-        key.delete &&
-        (phase === "done" || phase === "cancelled") &&
-        onComplete
-      ) {
-        onComplete();
-      }
-    },
-    { isActive: isInteractive() },
+  const cancel = useCallback(() => {
+    requestFetchCancel();
+    requestStatusCancel();
+    setPhase((p) =>
+      p === "finding" || p === "fetching" || p === "checking"
+        ? "cancelling"
+        : p,
+    );
+  }, [requestFetchCancel, requestStatusCancel]);
+
+  useCommandLifecycle({
+    canCancel:
+      phase === "finding" || phase === "fetching" || phase === "checking",
+    isDone: phase === "done" || phase === "cancelled",
+    onCancel: cancel,
+    onComplete,
+  });
+
+  const { cleanRepos, dirtyRepos, aheadRepos, behindRepos } = useMemo(
+    () => ({
+      cleanRepos: repos.filter(
+        (r) => r.isClean && r.ahead === 0 && r.behind === 0,
+      ),
+      dirtyRepos: repos.filter(
+        (r) => !r.isClean || r.ahead > 0 || r.behind > 0,
+      ),
+      aheadRepos: repos.filter((r) => r.ahead > 0),
+      behindRepos: repos.filter((r) => r.behind > 0),
+    }),
+    [repos],
   );
-
-  useEffect(() => {
-    if (!onComplete && (phase === "done" || phase === "cancelled")) {
-      setTimeout(() => process.exit(0), 100);
-    }
-  }, [phase, onComplete]);
 
   const phaseLabel =
     phase === "fetching"
@@ -202,64 +156,36 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
         ? "Checking Status"
         : "Repository Status";
   const duration = Math.round((Date.now() - startTime) / 1000);
+  const progress =
+    statusRun.progress.total > 0 ? statusRun.progress : fetchRun.progress;
 
   if (phase === "finding") {
-    return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Finding repositories...</Text>
-        </Box>
-      </Box>
-    );
+    return <FindingView />;
   }
 
   if (phase === "fetching" || phase === "checking" || phase === "cancelling") {
     return (
       <Box flexDirection="column" padding={1}>
-        <Box marginBottom={1}>
-          <Text bold color="cyan">
-            {phaseLabel}
-          </Text>
-          <Text dimColor>
-            {" "}
-            · {repoCount} repos · parallel: {parallel}
-          </Text>
-        </Box>
+        <OperationHeader
+          title={phaseLabel}
+          repoCount={repoCount}
+          parallel={parallel}
+        />
 
-        <Box marginBottom={1}>
-          <ProgressBar
-            value={progress.completed}
-            total={progress.total}
-            width={40}
-          />
-        </Box>
-
-        {phase === "cancelling" ? (
-          <Box marginTop={1}>
-            <Text color="yellow">
-              <Spinner type="dots" />
-            </Text>
-            <Box marginLeft={1}>
-              <Text color="yellow">
-                Cancelling... waiting for in-progress operations to finish
-              </Text>
-            </Box>
-          </Box>
-        ) : (
-          isInteractive() && (
-            <Box marginTop={1}>
-              <Text dimColor>Esc Cancel</Text>
-            </Box>
-          )
-        )}
+        <OperationProgress
+          progress={progress}
+          cancelling={phase === "cancelling"}
+        />
 
         {fetchErrors.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Divider marginTop={0} marginBottom={1} />
-            <ErrorsTable errors={fetchErrors} maxShow={8} />
+            <ResultList
+              results={fetchErrors}
+              maxShow={8}
+              title="Errors"
+              titleColor="red"
+            />
           </Box>
         )}
       </Box>
@@ -267,28 +193,20 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
   }
 
   if (phase === "cancelled") {
-    const cleanRepos = repos.filter(
-      (r) => r.isClean && r.ahead === 0 && r.behind === 0,
-    );
-    const dirtyRepos = repos.filter(
-      (r) => !r.isClean || r.ahead > 0 || r.behind > 0,
-    );
-
     return (
       <Box flexDirection="column" padding={1}>
-        <Box marginBottom={1}>
-          <Text bold color="cyan">
-            Repository Status
-          </Text>
-          <Text dimColor>
-            {" "}
-            · {repoCount} repos · parallel: {parallel}
-          </Text>
-        </Box>
+        <OperationHeader
+          title="Repository Status"
+          repoCount={repoCount}
+          parallel={parallel}
+        />
 
-        {fetchErrors.length > 0 && (
-          <ErrorsTable errors={fetchErrors} maxShow={30} />
-        )}
+        <ResultList
+          results={fetchErrors}
+          maxShow={30}
+          title="Errors"
+          titleColor="red"
+        />
 
         {repos.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
@@ -339,36 +257,18 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
   }
 
   if (error) {
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text color="red">Error: {error}</Text>
-        <ReturnHint visible={!!onComplete} />
-      </Box>
-    );
+    return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
-
-  const cleanRepos = repos.filter(
-    (r) => r.isClean && r.ahead === 0 && r.behind === 0,
-  );
-  const dirtyRepos = repos.filter(
-    (r) => !r.isClean || r.ahead > 0 || r.behind > 0,
-  );
-  const aheadRepos = repos.filter((r) => r.ahead > 0);
-  const behindRepos = repos.filter((r) => r.behind > 0);
 
   if (options.quiet) {
     if (dirtyRepos.length === 0) {
       return (
         <Box flexDirection="column" padding={1}>
-          <Box marginBottom={1}>
-            <Text bold color="cyan">
-              Repository Status
-            </Text>
-            <Text dimColor>
-              {" "}
-              · {repos.length} repos · parallel: {parallel}
-            </Text>
-          </Box>
+          <OperationHeader
+            title="Repository Status"
+            repoCount={repos.length}
+            parallel={parallel}
+          />
 
           <Text color="green">✓ All {repos.length} repositories are clean</Text>
 
@@ -385,19 +285,18 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
 
     return (
       <Box flexDirection="column" padding={1}>
-        <Box marginBottom={1}>
-          <Text bold color="cyan">
-            Repository Status
-          </Text>
-          <Text dimColor>
-            {" "}
-            · {repos.length} repos · parallel: {parallel}
-          </Text>
-        </Box>
+        <OperationHeader
+          title="Repository Status"
+          repoCount={repos.length}
+          parallel={parallel}
+        />
 
-        {fetchErrors.length > 0 && (
-          <ErrorsTable errors={fetchErrors} maxShow={10} />
-        )}
+        <ResultList
+          results={fetchErrors}
+          maxShow={10}
+          title="Errors"
+          titleColor="red"
+        />
 
         <StatusTable repos={dirtyRepos} showClean={false} />
 
@@ -429,15 +328,11 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
   if (options.summary) {
     return (
       <Box flexDirection="column" padding={1}>
-        <Box marginBottom={1}>
-          <Text bold color="cyan">
-            Repository Status Summary
-          </Text>
-          <Text dimColor>
-            {" "}
-            · {repos.length} repos · parallel: {parallel}
-          </Text>
-        </Box>
+        <OperationHeader
+          title="Repository Status Summary"
+          repoCount={repos.length}
+          parallel={parallel}
+        />
 
         <StatusSummary repos={repos} />
 
@@ -478,19 +373,18 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Box marginBottom={1}>
-        <Text bold color="cyan">
-          Repository Status
-        </Text>
-        <Text dimColor>
-          {" "}
-          · {repos.length} repos · parallel: {parallel}
-        </Text>
-      </Box>
+      <OperationHeader
+        title="Repository Status"
+        repoCount={repos.length}
+        parallel={parallel}
+      />
 
-      {fetchErrors.length > 0 && (
-        <ErrorsTable errors={fetchErrors} maxShow={10} />
-      )}
+      <ResultList
+        results={fetchErrors}
+        maxShow={10}
+        title="Errors"
+        titleColor="red"
+      />
 
       <Box marginTop={1}>
         <StatusTable repos={repos} showClean={true} />

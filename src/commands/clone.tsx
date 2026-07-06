@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { render, Box, Text, useInput, useStdout } from "ink";
+import React, { useState, useEffect, useCallback } from "react";
+import { render, Box, Text, useStdout } from "ink";
 import Spinner from "ink-spinner";
 import { loadConfig } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
@@ -9,11 +9,14 @@ import {
   getGitHubConfig,
 } from "../lib/github.js";
 import { cloneOrPullRepo, previewCloneAction } from "../lib/clone-actions.js";
-import { directoryExists, runParallel } from "../lib/repos.js";
+import { directoryExists } from "../lib/repos.js";
+import { useParallelRun } from "../hooks/useParallelRun.js";
+import { useCommandLifecycle } from "../hooks/useCommandLifecycle.js";
 import { ProgressBar } from "../components/ProgressBar.js";
-import { ResultList, OperationStats } from "../components/RepoList.js";
+import { ResultList } from "../components/RepoList.js";
 import { Confirm } from "../components/Confirm.js";
-import { Divider } from "../components/Divider.js";
+import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
+import { ErrorView, CancelledNotice } from "../components/OperationView.js";
 import type {
   CloneOptions,
   GitHubRepo,
@@ -38,68 +41,60 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [org, setOrg] = useState<string>("");
   const [repos, setRepos] = useState<GitHubRepo[]>([]);
-  const [results, setResults] = useState<RepoOperationResult[]>([]);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
   const [activeReposSet, setActiveReposSet] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(Date.now());
   const [isDryRun, setIsDryRun] = useState(options.dryRun ?? false);
-  const [runKey, setRunKey] = useState(0);
-  const cancelledRef = useRef(false);
+  const cloneRun = useParallelRun<RepoOperationResult>();
   const { write } = useStdout();
 
-  useEffect(() => {
-    if (!onComplete && (phase === "done" || phase === "cancelled")) {
-      setTimeout(() => process.exit(0), 100);
-    }
-  }, [phase, onComplete]);
+  const {
+    run,
+    setResults,
+    isCancelRequested,
+    isMounted,
+    requestCancel,
+    resetCancel,
+  } = cloneRun;
+  const results = cloneRun.results;
 
   const runCloneOperations = useCallback(
     async (reposToClone: GitHubRepo[]) => {
-      const config = await loadConfig();
-      const resultsMap = new Map<number, RepoOperationResult>();
-      const currentlyActive = new Set<string>();
-      const concurrency = options.parallel ?? config.parallel ?? 10;
+      try {
+        const config = await loadConfig();
+        const concurrency = options.parallel ?? config.parallel ?? 10;
+        const currentlyActive = new Set<string>();
 
-      const { results: opResults, cancelled } = await runParallel<
-        RepoOperationResult,
-        GitHubRepo
-      >(
-        reposToClone,
-        async (repo: GitHubRepo, index: number) => {
-          currentlyActive.add(repo.name);
-          setActiveReposSet(new Set(currentlyActive));
+        const { cancelled } = await run(
+          reposToClone,
+          async (repo) => {
+            currentlyActive.add(repo.name);
+            if (isMounted()) setActiveReposSet(new Set(currentlyActive));
 
-          const result = await cloneOrPullRepo(repo, options);
+            const result = await cloneOrPullRepo(repo, options);
 
-          currentlyActive.delete(repo.name);
-          setActiveReposSet(new Set(currentlyActive));
+            currentlyActive.delete(repo.name);
+            if (isMounted()) setActiveReposSet(new Set(currentlyActive));
 
-          resultsMap.set(index, result);
-          return result;
-        },
-        concurrency,
-        (completed: number, total: number) => {
-          setProgress({ completed, total });
-          const resultArray = Array.from(resultsMap.values());
-          setResults([...resultArray]);
-        },
-        () => cancelledRef.current,
-      );
+            return result;
+          },
+          concurrency,
+        );
 
-      setActiveReposSet(new Set());
-      setResults(opResults.filter(Boolean));
-      setPhase(cancelled ? "cancelled" : "done");
+        if (!isMounted()) return;
+        setActiveReposSet(new Set());
+        setPhase(cancelled ? "cancelled" : "done");
+      } catch (err) {
+        if (!isMounted()) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setPhase("done");
+      }
     },
-    [options.parallel, options.shallow, options.skipExisting],
+    [run, isMounted, options],
   );
 
   useEffect(() => {
-    if (repos.length > 0 && !isDryRun && phase === "cloning") {
-      return;
-    }
-
-    async function run() {
+    async function runClone() {
       try {
         const config = await loadConfig();
         const ghConfig = await getGitHubConfig();
@@ -121,6 +116,7 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
           config: { host, apiUrl: ghConfig.apiUrl },
           timeout: config.timeout,
         });
+        if (!isMounted()) return;
 
         if (allRepos.length === 0) {
           setError(`No repositories found for ${targetOrg}`);
@@ -140,9 +136,13 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
         }
 
         setRepos(activeRepos);
-        setProgress({ completed: 0, total: activeRepos.length });
 
-        if (isDryRun) {
+        if (isCancelRequested()) {
+          setPhase("cancelled");
+          return;
+        }
+
+        if (options.dryRun) {
           const dryRunResults: RepoOperationResult[] = [];
           for (const repo of activeRepos) {
             const exists = await directoryExists(repo.name);
@@ -164,35 +164,26 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
         }
 
         setPhase("cloning");
+        await runCloneOperations(activeRepos);
       } catch (err) {
+        if (!isMounted()) return;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("done");
       }
     }
 
-    run();
-  }, [options, isDryRun, runKey, runCloneOperations]);
-
-  useEffect(() => {
-    if (repos.length > 0 && !isDryRun && phase === "cloning") {
-      runCloneOperations(repos).catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
-        setPhase("done");
-      });
-    }
-  }, [repos, isDryRun, phase, runKey, runCloneOperations]);
+    runClone();
+  }, [options, runCloneOperations, setResults, isCancelRequested, isMounted]);
 
   const handleProceedWithLiveRun = useCallback(() => {
     write("\x1B[2J\x1B[H");
-    cancelledRef.current = false;
-    setPhase("cloning");
-    setResults([]);
-    setProgress({ completed: 0, total: repos.length });
+    resetCancel();
     setError(null);
     setStartTime(Date.now());
     setIsDryRun(false);
-    setRunKey((k) => k + 1);
-  }, [repos.length, write]);
+    setPhase("cloning");
+    runCloneOperations(repos);
+  }, [write, resetCancel, runCloneOperations, repos]);
 
   const handleCancelLiveRun = useCallback(() => {
     if (onComplete) {
@@ -202,30 +193,26 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
     }
   }, [onComplete]);
 
-  useInput(
-    (input, key) => {
-      if (key.escape) {
-        if (phase === "cloning" || phase === "fetching") {
-          cancelledRef.current = true;
-          setPhase("cancelling");
-        } else if ((phase === "done" || phase === "cancelled") && onComplete) {
-          onComplete();
-        }
-      } else if (
-        key.delete &&
-        (phase === "done" || phase === "cancelled") &&
-        onComplete
-      ) {
-        onComplete();
-      }
-    },
-    { isActive: isInteractive() },
-  );
+  const cancel = useCallback(() => {
+    requestCancel();
+    setPhase((p) =>
+      p === "checking" || p === "fetching" || p === "cloning"
+        ? "cancelling"
+        : p,
+    );
+  }, [requestCancel]);
+
+  useCommandLifecycle({
+    canCancel:
+      phase === "checking" || phase === "fetching" || phase === "cloning",
+    isDone: phase === "done" || phase === "cancelled",
+    onCancel: cancel,
+    onComplete,
+  });
 
   if (error) {
     return (
-      <Box flexDirection="column" padding={1}>
-        <Text color="red">Error: {error}</Text>
+      <ErrorView error={error} showReturnHint={!!onComplete}>
         {!options.org && (
           <Box marginTop={1}>
             <Text dimColor>
@@ -233,12 +220,7 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
             </Text>
           </Box>
         )}
-        {onComplete && (
-          <Box marginTop={1}>
-            <Text dimColor>⌫/Esc Back</Text>
-          </Box>
-        )}
-      </Box>
+      </ErrorView>
     );
   }
 
@@ -296,8 +278,8 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
         <>
           <Box marginBottom={1}>
             <ProgressBar
-              value={progress.completed}
-              total={progress.total}
+              value={cloneRun.progress.completed}
+              total={cloneRun.progress.total}
               label="Progress:"
             />
           </Box>
@@ -373,16 +355,12 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
 
       {phase === "confirmLiveRun" && (
         <>
-          <Box flexDirection="column">
-            <Divider width={40} />
-            <Box marginTop={1} flexDirection="column">
-              <Text bold>Summary:</Text>
-              <Text>
-                Active repositories: {repos.length} (of {options.days ?? 90} day
-                threshold)
-              </Text>
-            </Box>
-          </Box>
+          <Summary width={40}>
+            <SummaryRow
+              label="Active repositories"
+              value={`${repos.length} (of ${options.days ?? 90} day threshold)`}
+            />
+          </Summary>
 
           <Box marginTop={1}>
             <Confirm
@@ -397,42 +375,38 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
 
       {(phase === "done" || phase === "cancelled") && (
         <>
-          <Box flexDirection="column">
-            <Divider width={40} />
-            <Box marginTop={1} flexDirection="column">
-              <Text bold>
-                {phase === "cancelled" ? "Cancelled" : "Summary"}:
-              </Text>
-              <Text>
-                Active repositories: {repos.length} (of {options.days ?? 90} day
-                threshold)
-              </Text>
-              {!isDryRun && (
-                <>
-                  <Text color="green">Cloned: {cloned}</Text>
-                  <Text color="cyan">Pulled: {pulled}</Text>
-                  {skipped > 0 && (
-                    <Text color="yellow">Skipped: {skipped}</Text>
-                  )}
-                  {failed > 0 && <Text color="red">Failed: {failed}</Text>}
-                  {phase === "cancelled" && (
-                    <Text color="yellow">
-                      Not processed: {repos.length - results.length}
-                    </Text>
-                  )}
-                  <Text dimColor>Duration: {duration}s</Text>
-                </>
-              )}
-            </Box>
-          </Box>
+          <Summary
+            title={phase === "cancelled" ? "Cancelled" : "Summary"}
+            width={40}
+          >
+            <SummaryRow
+              label="Active repositories"
+              value={`${repos.length} (of ${options.days ?? 90} day threshold)`}
+            />
+            {!isDryRun && (
+              <>
+                <SummaryRow label="Cloned" value={cloned} color="green" />
+                <SummaryRow label="Pulled" value={pulled} color="cyan" />
+                {skipped > 0 && (
+                  <SummaryRow label="Skipped" value={skipped} color="yellow" />
+                )}
+                {failed > 0 && (
+                  <SummaryRow label="Failed" value={failed} color="red" />
+                )}
+                {phase === "cancelled" && (
+                  <SummaryRow
+                    label="Not processed"
+                    value={repos.length - results.length}
+                    color="yellow"
+                  />
+                )}
+                <SummaryRow label="Duration" value={`${duration}s`} dimColor />
+              </>
+            )}
+          </Summary>
 
           {phase === "cancelled" && (
-            <Box marginTop={1}>
-              <Text color="yellow">
-                Operation cancelled. {results.length} of {repos.length}{" "}
-                repositories processed.
-              </Text>
-            </Box>
+            <CancelledNotice processed={results.length} total={repos.length} />
           )}
 
           {isDryRun && phase === "done" && (
@@ -443,11 +417,7 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
             </Box>
           )}
 
-          {onComplete && (
-            <Box marginTop={1}>
-              <Text dimColor>⌫/Esc Back</Text>
-            </Box>
-          )}
+          <ReturnHint visible={!!onComplete} />
         </>
       )}
     </Box>

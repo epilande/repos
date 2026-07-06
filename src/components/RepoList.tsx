@@ -1,6 +1,5 @@
 import { Box, Text } from "ink";
 import type { RepoOperationResult } from "../types.js";
-import { Divider } from "./Divider.js";
 
 interface RepoListProps {
   repos: string[];
@@ -18,9 +17,7 @@ export function RepoList({ repos, maxShow = 10 }: RepoListProps) {
           • {repo}
         </Text>
       ))}
-      {remaining > 0 && (
-        <Text dimColor>... and {remaining} more</Text>
-      )}
+      {remaining > 0 && <Text dimColor>... and {remaining} more</Text>}
     </Box>
   );
 }
@@ -29,17 +26,28 @@ interface ResultListProps {
   results: RepoOperationResult[];
   showOnly?: ("success" | "error" | "skipped")[];
   maxShow?: number;
+  title?: string;
+  titleColor?: string;
 }
 
-function getResultStyle(result: RepoOperationResult): {
+export function getResultStyle(result: RepoOperationResult): {
   icon: string;
   color: string;
 } {
   if (result.success) {
+    if (result.message === "created") {
+      return { icon: "+", color: "green" };
+    }
+    if (result.message === "updated" || result.message === "would update") {
+      return { icon: "↓", color: "green" };
+    }
     return { icon: "✓", color: "green" };
   }
-  if (result.message === "skipped") {
+  if (result.message === "skipped" || result.message === "would fail") {
     return { icon: "⚠", color: "yellow" };
+  }
+  if (result.message === "not found") {
+    return { icon: "?", color: "yellow" };
   }
   return { icon: "✗", color: "red" };
 }
@@ -48,6 +56,8 @@ export function ResultList({
   results,
   showOnly,
   maxShow = 50,
+  title,
+  titleColor,
 }: ResultListProps) {
   let filteredResults = results;
 
@@ -64,8 +74,15 @@ export function ResultList({
   const showResults = filteredResults.slice(0, maxShow);
   const remaining = filteredResults.length - maxShow;
 
+  if (title && filteredResults.length === 0) return null;
+
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" marginBottom={title ? 1 : 0}>
+      {title && (
+        <Text color={titleColor} bold>
+          {title} ({filteredResults.length}):
+        </Text>
+      )}
       {showResults.map((result) => {
         const { icon, color } = getResultStyle(result);
         return (
@@ -92,46 +109,7 @@ export function ResultList({
           </Box>
         );
       })}
-      {remaining > 0 && (
-        <Text dimColor>... and {remaining} more</Text>
-      )}
+      {remaining > 0 && <Text dimColor>... and {remaining} more</Text>}
     </Box>
   );
 }
-
-interface OperationStatsProps {
-  total: number;
-  successful: number;
-  failed: number;
-  skipped: number;
-  duration?: number;
-  operation: string;
-}
-
-export function OperationStats({
-  total,
-  successful,
-  failed,
-  skipped,
-  duration,
-  operation,
-}: OperationStatsProps) {
-  return (
-    <Box flexDirection="column">
-      <Divider width={40} />
-      <Box marginTop={1} flexDirection="column">
-        <Text bold>Summary:</Text>
-        <Text>
-          Repositories {operation}: {total}
-        </Text>
-        <Text color="green">Successful: {successful}</Text>
-        {skipped > 0 && <Text color="yellow">Skipped: {skipped}</Text>}
-        {failed > 0 && <Text color="red">Failed: {failed}</Text>}
-        {duration !== undefined && (
-          <Text dimColor>Duration: {duration}s</Text>
-        )}
-      </Box>
-    </Box>
-  );
-}
-
