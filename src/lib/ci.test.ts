@@ -1,4 +1,4 @@
-import { describe, test, expect, spyOn } from "bun:test";
+import { describe, test, expect, spyOn, afterEach } from "bun:test";
 import { mkdir, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -15,6 +15,7 @@ import {
   ciClone,
 } from "./ci.js";
 import * as github from "./github.js";
+import * as cloneActions from "./clone-actions.js";
 import { createTempRepoDir } from "../../tests/helpers/temp-repos.js";
 import { makeGitHubRepo } from "../../tests/helpers/github-fixtures.js";
 
@@ -451,6 +452,145 @@ describe("CI output", () => {
         process.chdir(originalCwd);
         await rm(tempDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("exit codes in non-interactive mode", () => {
+    afterEach(() => {
+      // Prevent a failing-operation test from leaking a non-zero exit
+      // code into the rest of the test run. Note: assigning `undefined`
+      // does not actually clear a previously-set process.exitCode, so
+      // reset to 0 explicitly.
+      process.exitCode = 0;
+    });
+
+    describe("ciExec", () => {
+      test("sets process.exitCode = 1 when a repo command fails", async () => {
+        const { basePath, cleanup } = await createTempRepoDir([
+          { name: "repo-a" },
+          { name: "repo-b" },
+        ]);
+        const out = captureOutput();
+
+        try {
+          await ciExec({ command: "exit 1", basePath });
+          expect(out.output()).toContain("Failed: 2");
+          expect(process.exitCode).toBe(1);
+        } finally {
+          out.restore();
+          await cleanup();
+        }
+      });
+
+      test("leaves process.exitCode at 0/undefined when all repos succeed", async () => {
+        const { basePath, cleanup } = await createTempRepoDir([
+          { name: "repo-a" },
+          { name: "repo-b" },
+        ]);
+        const out = captureOutput();
+
+        try {
+          await ciExec({ command: "true", basePath });
+          expect(out.output()).toContain("Successful: 2");
+          expect(process.exitCode).toBeFalsy();
+        } finally {
+          out.restore();
+          await cleanup();
+        }
+      });
+    });
+
+    describe("ciClone", () => {
+      test("sets process.exitCode = 1 when a repo fails to clone", async () => {
+        const tempDir = join(
+          tmpdir(),
+          `repos-ciclone-${randomUUID().slice(0, 8)}`,
+        );
+        await mkdir(tempDir, { recursive: true });
+        const originalCwd = process.cwd();
+        process.chdir(tempDir);
+
+        const listReposSpy = spyOn(github, "listRepos").mockResolvedValue([
+          makeGitHubRepo("new-repo"),
+        ]);
+        const getGitHubConfigSpy = spyOn(
+          github,
+          "getGitHubConfig",
+        ).mockResolvedValue({
+          host: "github.com",
+          apiUrl: "https://api.github.com",
+        });
+        const cloneOrPullSpy = spyOn(
+          cloneActions,
+          "cloneOrPullRepo",
+        ).mockResolvedValue({
+          name: "new-repo",
+          success: false,
+          message: "error",
+          error: "Clone failed",
+        });
+        const out = captureOutput();
+
+        try {
+          await ciClone({ org: "test-org" });
+          const output = out.output();
+
+          expect(output).toContain("Failed: 1");
+          expect(process.exitCode).toBe(1);
+        } finally {
+          out.restore();
+          listReposSpy.mockRestore();
+          getGitHubConfigSpy.mockRestore();
+          cloneOrPullSpy.mockRestore();
+          process.chdir(originalCwd);
+          await rm(tempDir, { recursive: true, force: true });
+        }
+      });
+
+      test("leaves process.exitCode at 0/undefined when all repos clone successfully", async () => {
+        const tempDir = join(
+          tmpdir(),
+          `repos-ciclone-${randomUUID().slice(0, 8)}`,
+        );
+        await mkdir(tempDir, { recursive: true });
+        const originalCwd = process.cwd();
+        process.chdir(tempDir);
+
+        const listReposSpy = spyOn(github, "listRepos").mockResolvedValue([
+          makeGitHubRepo("new-repo"),
+        ]);
+        const getGitHubConfigSpy = spyOn(
+          github,
+          "getGitHubConfig",
+        ).mockResolvedValue({
+          host: "github.com",
+          apiUrl: "https://api.github.com",
+        });
+        const cloneOrPullSpy = spyOn(
+          cloneActions,
+          "cloneOrPullRepo",
+        ).mockResolvedValue({
+          name: "new-repo",
+          success: true,
+          message: "cloned",
+        });
+        const out = captureOutput();
+
+        try {
+          await ciClone({ org: "test-org" });
+          const output = out.output();
+
+          expect(output).toContain("Cloned: 1");
+          expect(process.exitCode).toBeFalsy();
+        } finally {
+          out.restore();
+          listReposSpy.mockRestore();
+          getGitHubConfigSpy.mockRestore();
+          cloneOrPullSpy.mockRestore();
+          process.chdir(originalCwd);
+          await rm(tempDir, { recursive: true, force: true });
+        }
+      });
     });
   });
 });
