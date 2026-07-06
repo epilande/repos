@@ -15,11 +15,13 @@ import {
   FindingView,
   ErrorView,
   OperationProgress,
+  CancelledNotice,
 } from "../components/OperationView.js";
-import type {
-  StatusOptions,
-  RepoStatus,
-  RepoOperationResult,
+import {
+  DEFAULT_CONFIG,
+  type StatusOptions,
+  type RepoStatus,
+  type RepoOperationResult,
 } from "../types.js";
 
 type Phase =
@@ -39,7 +41,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
   const [phase, setPhase] = useState<Phase>("finding");
   const [repoCount, setRepoCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [parallel, setParallel] = useState(10);
+  const [parallel, setParallel] = useState(DEFAULT_CONFIG.parallel);
   const [startTime] = useState(Date.now());
   const fetchRun = useParallelRun<RepoOperationResult>();
   const statusRun = useParallelRun<RepoStatus>();
@@ -67,7 +69,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
         });
 
         const config = await loadConfig();
-        const concurrency = config.parallel ?? 10;
+        const concurrency = config.parallel ?? DEFAULT_CONFIG.parallel;
         if (!isMounted()) return;
         setParallel(concurrency);
         setRepoCount(repoPaths.length);
@@ -244,12 +246,11 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
           <SummaryRow label="Duration" value={`${duration}s`} dimColor />
         </Summary>
 
-        <Box marginTop={1}>
-          <Text color="yellow">
-            Operation cancelled. {repos.length} of {repoCount} repositories
-            checked.
-          </Text>
-        </Box>
+        <CancelledNotice
+          processed={repos.length}
+          total={repoCount}
+          verb="checked"
+        />
 
         <ReturnHint visible={!!onComplete} />
       </Box>

@@ -16,11 +16,16 @@ import { ProgressBar } from "../components/ProgressBar.js";
 import { ResultList } from "../components/RepoList.js";
 import { Confirm } from "../components/Confirm.js";
 import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
-import { ErrorView, CancelledNotice } from "../components/OperationView.js";
-import type {
-  CloneOptions,
-  GitHubRepo,
-  RepoOperationResult,
+import {
+  FindingView,
+  ErrorView,
+  CancelledNotice,
+} from "../components/OperationView.js";
+import {
+  DEFAULT_CONFIG,
+  type CloneOptions,
+  type GitHubRepo,
+  type RepoOperationResult,
 } from "../types.js";
 
 interface CloneAppProps {
@@ -62,7 +67,8 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
     async (reposToClone: GitHubRepo[]) => {
       try {
         const config = await loadConfig();
-        const concurrency = options.parallel ?? config.parallel ?? 10;
+        const concurrency =
+          options.parallel ?? config.parallel ?? DEFAULT_CONFIG.parallel;
         const currentlyActive = new Set<string>();
 
         const { cancelled } = await run(
@@ -154,6 +160,7 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
               details: `Last activity: ${repo.pushedAt.slice(0, 10)}`,
             });
           }
+          if (!isMounted()) return;
           setResults(dryRunResults);
           if (options.interactive) {
             setPhase("confirmLiveRun");
@@ -225,29 +232,11 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
   }
 
   if (phase === "checking") {
-    return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Checking configuration...</Text>
-        </Box>
-      </Box>
-    );
+    return <FindingView message="Checking configuration..." />;
   }
 
   if (phase === "fetching") {
-    return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Fetching repositories from {org}...</Text>
-        </Box>
-      </Box>
-    );
+    return <FindingView message={`Fetching repositories from ${org}...`} />;
   }
 
   const cloned = results.filter((r) => r.message === "cloned").length;

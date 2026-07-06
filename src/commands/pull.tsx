@@ -17,7 +17,11 @@ import {
   OperationProgress,
   CancelledNotice,
 } from "../components/OperationView.js";
-import type { UpdateOptions, RepoOperationResult } from "../types.js";
+import {
+  DEFAULT_CONFIG,
+  type UpdateOptions,
+  type RepoOperationResult,
+} from "../types.js";
 
 interface PullAppProps {
   options: UpdateOptions;
@@ -116,7 +120,7 @@ export function PullApp({ options, onComplete }: PullAppProps) {
   const [reposToUpdate, setReposToUpdate] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(Date.now());
-  const [parallel, setParallel] = useState(10);
+  const [parallel, setParallel] = useState(DEFAULT_CONFIG.parallel);
   const [isDryRun, setIsDryRun] = useState(options.dryRun ?? false);
   const pullRun = useParallelRun<RepoOperationResult>();
 
@@ -147,7 +151,7 @@ export function PullApp({ options, onComplete }: PullAppProps) {
     async function runUpdate() {
       try {
         const config = await loadConfig();
-        const concurrency = options.parallel ?? config.parallel ?? 10;
+        const concurrency = options.parallel ?? config.parallel ?? DEFAULT_CONFIG.parallel;
         if (!isMounted()) return;
         setParallel(concurrency);
 
