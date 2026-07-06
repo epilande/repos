@@ -59,7 +59,7 @@ describe("config.ts", () => {
 
       await writeFile(
         join(tempDir, ".reposrc.json"),
-        JSON.stringify(customConfig)
+        JSON.stringify(customConfig),
       );
 
       try {
@@ -83,7 +83,7 @@ describe("config.ts", () => {
 
       await writeFile(
         join(tempDir, ".reposrc.json"),
-        JSON.stringify(customConfig)
+        JSON.stringify(customConfig),
       );
 
       try {
@@ -104,7 +104,7 @@ describe("config.ts", () => {
 
       await writeFile(
         join(tempDir, ".reposrc.json"),
-        JSON.stringify(customConfig)
+        JSON.stringify(customConfig),
       );
 
       try {
@@ -180,10 +180,15 @@ describe("config.ts", () => {
 
     test("gets nested value", () => {
       const config = {
-        github: { host: "github.example.com", apiUrl: "https://api.example.com" },
+        github: {
+          host: "github.example.com",
+          apiUrl: "https://api.example.com",
+        },
       };
       expect(getConfigValue(config, "github.host")).toBe("github.example.com");
-      expect(getConfigValue(config, "github.apiUrl")).toBe("https://api.example.com");
+      expect(getConfigValue(config, "github.apiUrl")).toBe(
+        "https://api.example.com",
+      );
     });
 
     test("returns undefined for non-existent key", () => {
@@ -192,7 +197,9 @@ describe("config.ts", () => {
     });
 
     test("returns undefined for non-existent nested key", () => {
-      const config = { github: { host: "github.com", apiUrl: "https://api.github.com" } };
+      const config = {
+        github: { host: "github.com", apiUrl: "https://api.github.com" },
+      };
       expect(getConfigValue(config, "github.nonexistent")).toBeUndefined();
     });
   });
@@ -201,20 +208,29 @@ describe("config.ts", () => {
     test("sets top-level value", () => {
       const config = { org: "old-org" };
       const updated = setConfigValue(config, "org", "new-org");
-      expect(updated.org).toBe("new-org");
+      expect(updated).not.toBeNull();
+      expect(updated!.org).toBe("new-org");
     });
 
     test("sets nested github value", () => {
-      const config = { github: { host: "github.com", apiUrl: "https://api.github.com" } };
-      const updated = setConfigValue(config, "github.host", "github.example.com");
-      expect(updated.github?.host).toBe("github.example.com");
+      const config = {
+        github: { host: "github.com", apiUrl: "https://api.github.com" },
+      };
+      const updated = setConfigValue(
+        config,
+        "github.host",
+        "github.example.com",
+      );
+      expect(updated).not.toBeNull();
+      expect(updated!.github?.host).toBe("github.example.com");
     });
 
     test("does not mutate original config", () => {
       const config = { org: "original" };
       const updated = setConfigValue(config, "org", "changed");
       expect(config.org).toBe("original");
-      expect(updated.org).toBe("changed");
+      expect(updated).not.toBeNull();
+      expect(updated!.org).toBe("changed");
     });
 
     test("preserves other values when updating", () => {
@@ -224,8 +240,65 @@ describe("config.ts", () => {
         github: { host: "github.com", apiUrl: "https://api.github.com" },
       };
       const updated = setConfigValue(config, "parallel", 20);
-      expect(updated.org).toBe("my-org");
-      expect(updated.parallel).toBe(20);
+      expect(updated).not.toBeNull();
+      expect(updated!.org).toBe("my-org");
+      expect(updated!.parallel).toBe(20);
+    });
+
+    test("sets other supported top-level keys", () => {
+      const config = { daysThreshold: 90, timeout: 30000, diffMaxLines: 500 };
+      expect(setConfigValue(config, "daysThreshold", 30)?.daysThreshold).toBe(
+        30,
+      );
+      expect(setConfigValue(config, "timeout", 60000)?.timeout).toBe(60000);
+      expect(setConfigValue(config, "diffMaxLines", 100)?.diffMaxLines).toBe(
+        100,
+      );
+    });
+
+    test("sets github.apiUrl", () => {
+      const config = {
+        github: { host: "github.com", apiUrl: "https://api.github.com" },
+      };
+      const updated = setConfigValue(
+        config,
+        "github.apiUrl",
+        "https://ghe.example.com/api/v3",
+      );
+      expect(updated?.github?.apiUrl).toBe("https://ghe.example.com/api/v3");
+    });
+
+    test("rejects an unsupported multi-part key path", () => {
+      const config = { org: "my-org" };
+      const updated = setConfigValue(config, "foo.bar", "value");
+      expect(updated).toBeNull();
+    });
+
+    test("rejects an unsupported top-level key", () => {
+      const config = { org: "my-org" };
+      const updated = setConfigValue(config, "notARealKey", "value");
+      expect(updated).toBeNull();
+    });
+
+    test("rejects an unsupported github sub-key", () => {
+      const config = {
+        github: { host: "github.com", apiUrl: "https://api.github.com" },
+      };
+      const updated = setConfigValue(config, "github.token", "secret");
+      expect(updated).toBeNull();
+    });
+
+    test("rejects an unsupported deeply nested key path", () => {
+      const config = { org: "my-org" };
+      const updated = setConfigValue(config, "github.host.extra", "value");
+      expect(updated).toBeNull();
+    });
+
+    test("does not mutate original config on rejection", () => {
+      const config = { org: "my-org" };
+      const updated = setConfigValue(config, "foo.bar", "value");
+      expect(updated).toBeNull();
+      expect(config).toEqual({ org: "my-org" });
     });
   });
 });

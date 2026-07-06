@@ -8,6 +8,7 @@ import {
   getHomeConfigPath,
   getConfigValue,
   setConfigValue,
+  SUPPORTED_CONFIG_KEYS,
 } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
 import type { ConfigOptions, ReposConfig } from "../types.js";
@@ -77,6 +78,13 @@ export function ConfigApp({ options, onComplete }: ConfigAppProps) {
             options.set,
             parsedValue,
           );
+          if (newConfig === null) {
+            setError(
+              `Unsupported config key: ${options.set}. Supported keys: ${SUPPORTED_CONFIG_KEYS.join(", ")}`,
+            );
+            setIsDone(true);
+            return;
+          }
           const location = options.location || "cwd";
           await saveConfig(newConfig, location);
 
