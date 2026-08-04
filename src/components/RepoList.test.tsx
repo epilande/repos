@@ -137,6 +137,25 @@ describe("ResultList", () => {
     expect(frame).not.toContain("(main)");
   });
 
+  test("indents the overflow line only in the columnar layout", () => {
+    const results = [
+      result({ name: "repo-a" }),
+      result({ name: "repo-b" }),
+      result({ name: "repo-c" }),
+    ];
+
+    const columnar = render(
+      <ResultList results={results} maxShow={2} columnar />,
+    ).lastFrame()!;
+    const inline = render(
+      <ResultList results={results} maxShow={2} />,
+    ).lastFrame()!;
+
+    expect(columnar).toContain("\n ... and 1 more");
+    expect(inline).toContain("\n... and 1 more");
+    expect(inline).not.toContain("\n ... and 1 more");
+  });
+
   test("hides a titled section when nothing matches the filter", () => {
     const { lastFrame } = render(
       <ResultList

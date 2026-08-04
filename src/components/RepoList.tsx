@@ -185,7 +185,13 @@ export function ResultList({
           <InlineRow key={result.name} result={result} />
         ),
       )}
-      {remaining > 0 && <Text dimColor>... and {remaining} more</Text>}
+      {remaining > 0 &&
+        // Columnar tables indent the overflow line by one, inline lists do not.
+        (columnar ? (
+          <Text dimColor> ... and {remaining} more</Text>
+        ) : (
+          <Text dimColor>... and {remaining} more</Text>
+        ))}
     </Box>
   );
 }

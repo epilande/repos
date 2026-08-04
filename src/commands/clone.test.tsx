@@ -224,6 +224,40 @@ describe("CloneApp", () => {
     }
   }, 60000);
 
+  test("escape while fetching shows the cancelling notice", async () => {
+    // Never resolves, so the app stays in the fetching phase until we cancel.
+    listReposSpy.mockImplementation(() => new Promise(() => {}));
+
+    const { CloneApp } = await loadCloneApp();
+
+    try {
+      const { lastFrame, stdin, unmount } = render(
+        <CloneApp options={{ org: "test-org" }} onComplete={() => {}} />,
+      );
+
+      await waitFor(
+        () => lastFrame()?.includes("Fetching repositories") ?? false,
+        10000,
+      );
+
+      for (
+        let attempt = 0;
+        attempt < 5 && !lastFrame()?.includes("Cancelling...");
+        attempt++
+      ) {
+        stdin.write("\x1B");
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      const frame = lastFrame()!;
+      expect(frame).toContain("Cancelling...");
+      expect(frame).not.toContain("Progress");
+      unmount();
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("escape key calls onComplete when done", async () => {
     const { fakeRepos } = await setupBareRepos(bareDir, ["esc-repo"]);
     listReposSpy.mockResolvedValue(fakeRepos);

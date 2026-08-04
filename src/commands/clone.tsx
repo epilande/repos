@@ -240,12 +240,27 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
     );
   }
 
-  if (phase === "checking") {
-    return <FindingView message="Checking configuration..." />;
+  // The clone run sets a total as it starts, so no total means Esc landed
+  // before it: keep the finding view instead of an empty 0/0 progress bar.
+  const cancellingBeforeClone =
+    phase === "cancelling" && cloneRun.progress.total === 0;
+
+  if (phase === "checking" || (cancellingBeforeClone && !org)) {
+    return (
+      <FindingView
+        message="Checking configuration..."
+        cancelling={phase === "cancelling"}
+      />
+    );
   }
 
-  if (phase === "fetching") {
-    return <FindingView message={`Fetching repositories from ${org}...`} />;
+  if (phase === "fetching" || cancellingBeforeClone) {
+    return (
+      <FindingView
+        message={`Fetching repositories from ${org}...`}
+        cancelling={phase === "cancelling"}
+      />
+    );
   }
 
   const cloned = results.filter((r) => r.message === "cloned").length;
