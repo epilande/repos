@@ -209,25 +209,107 @@ const SETTABLE_GITHUB_KEYS = new Set<string>(["host", "apiUrl"]);
 
 export const SUPPORTED_CONFIG_KEYS: readonly string[] = [
   ...SETTABLE_TOP_LEVEL_KEYS,
+  "github",
   ...[...SETTABLE_GITHUB_KEYS].map((key) => `github.${key}`),
 ];
+
+// Smallest accepted value per numeric key. Everything else is a string key.
+const NUMERIC_KEY_MINIMUMS: Record<string, number> = {
+  daysThreshold: 0,
+  parallel: 1,
+  timeout: 1,
+  diffMaxLines: 0,
+};
+
+export type SetConfigResult =
+  | { ok: true; config: ReposConfig }
+  | { ok: false; reason: "unsupported-key" | "invalid-value"; message: string };
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Returns a description of what was expected, or null when the value is fine. */
+function checkLeafValue(keyPath: string, value: unknown): string | null {
+  const minimum = NUMERIC_KEY_MINIMUMS[keyPath];
+  if (minimum !== undefined) {
+    if (!Number.isInteger(value) || (value as number) < minimum) {
+      return `expected a whole number >= ${minimum}`;
+    }
+    return null;
+  }
+
+  return isNonEmptyString(value) ? null : "expected a non-empty string";
+}
+
+function checkGithubObject(value: unknown): string | null {
+  const settable = [...SETTABLE_GITHUB_KEYS].join(", ");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return `expected an object with ${settable}`;
+  }
+
+  for (const [key, subValue] of Object.entries(value)) {
+    if (!SETTABLE_GITHUB_KEYS.has(key)) {
+      return `unsupported sub-key "${key}", expected only ${settable}`;
+    }
+    if (!isNonEmptyString(subValue)) {
+      return `expected a non-empty string for github.${key}`;
+    }
+  }
+
+  return null;
+}
+
+function invalidValue(
+  keyPath: string,
+  value: unknown,
+  expectation: string,
+): SetConfigResult {
+  return {
+    ok: false,
+    reason: "invalid-value",
+    message: `Invalid value for ${keyPath}: ${expectation} (got ${JSON.stringify(value)})`,
+  };
+}
 
 /**
  * Sets a config value at the given dot-separated key path.
  *
- * Returns the updated config, or `null` if `keyPath` is not one of the
- * supported keys (see `SUPPORTED_CONFIG_KEYS`). Callers must check for
- * `null` and treat it as a failure; the original config is never mutated.
+ * Only the keys in `SUPPORTED_CONFIG_KEYS` can be set, and each one validates
+ * its value: numeric keys require a whole number within their bounds, string
+ * keys require a non-empty string, and `github` requires an object whose keys
+ * are a subset of `host` and `apiUrl` (merged into the existing `github`
+ * block). Returns `{ ok: true, config }` with the updated config, or
+ * `{ ok: false, reason, message }` describing why the set was rejected, so
+ * callers can report the failure instead of claiming success. The original
+ * config is never mutated.
  */
 export function setConfigValue(
   config: ReposConfig,
   keyPath: string,
   value: unknown,
-): ReposConfig | null {
+): SetConfigResult {
   const keys = keyPath.split(".");
 
+  if (keys.length === 1 && keys[0] === "github") {
+    const expectation = checkGithubObject(value);
+    if (expectation) return invalidValue(keyPath, value, expectation);
+    return {
+      ok: true,
+      config: {
+        ...config,
+        github: {
+          ...config.github,
+          ...(value as Record<string, string>),
+        } as ReposConfig["github"],
+      },
+    };
+  }
+
   if (keys.length === 1 && SETTABLE_TOP_LEVEL_KEYS.has(keys[0])) {
-    return { ...config, [keys[0]]: value };
+    const expectation = checkLeafValue(keyPath, value);
+    if (expectation) return invalidValue(keyPath, value, expectation);
+    return { ok: true, config: { ...config, [keys[0]]: value } };
   }
 
   if (
@@ -235,14 +317,23 @@ export function setConfigValue(
     keys[0] === "github" &&
     SETTABLE_GITHUB_KEYS.has(keys[1])
   ) {
+    const expectation = checkLeafValue(keyPath, value);
+    if (expectation) return invalidValue(keyPath, value, expectation);
     return {
-      ...config,
-      github: {
-        ...config.github,
-        [keys[1]]: value,
-      } as ReposConfig["github"],
+      ok: true,
+      config: {
+        ...config,
+        github: {
+          ...config.github,
+          [keys[1]]: value,
+        } as ReposConfig["github"],
+      },
     };
   }
 
-  return null;
+  return {
+    ok: false,
+    reason: "unsupported-key",
+    message: `Unsupported config key: ${keyPath}. Supported keys: ${SUPPORTED_CONFIG_KEYS.join(", ")}`,
+  };
 }

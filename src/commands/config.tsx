@@ -8,7 +8,6 @@ import {
   getHomeConfigPath,
   getConfigValue,
   setConfigValue,
-  SUPPORTED_CONFIG_KEYS,
 } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
 import type { ConfigOptions, ReposConfig } from "../types.js";
@@ -73,22 +72,20 @@ export function ConfigApp({ options, onComplete }: ConfigAppProps) {
             parsedValue = JSON.parse(options.value);
           } catch {}
 
-          const newConfig = setConfigValue(
+          const result = setConfigValue(
             currentConfig,
             options.set,
             parsedValue,
           );
-          if (newConfig === null) {
-            setError(
-              `Unsupported config key: ${options.set}. Supported keys: ${SUPPORTED_CONFIG_KEYS.join(", ")}`,
-            );
+          if (!result.ok) {
+            setError(result.message);
             setIsDone(true);
             return;
           }
           const location = options.location || "cwd";
-          await saveConfig(newConfig, location);
+          await saveConfig(result.config, location);
 
-          setConfig(newConfig);
+          setConfig(result.config);
           setConfigPath(
             location === "cwd" ? getCwdConfigPath() : getHomeConfigPath(),
           );
@@ -159,6 +156,7 @@ export function ConfigApp({ options, onComplete }: ConfigAppProps) {
         <ConfigValue label="daysThreshold" value={config.daysThreshold} />
         <ConfigValue label="parallel" value={config.parallel} />
         <ConfigValue label="timeout" value={config.timeout} />
+        <ConfigValue label="diffMaxLines" value={config.diffMaxLines} />
       </Box>
       <Box marginTop={1}>
         <Text dimColor>
