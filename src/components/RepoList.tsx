@@ -28,6 +28,19 @@ interface ResultListProps {
   maxShow?: number;
   title?: string;
   titleColor?: string;
+  /**
+   * Render fixed-width icon/name/message columns with the error inline, instead
+   * of the default inline layout with the error on its own line.
+   */
+  columnar?: boolean;
+  /** Columnar only: width of the name column, truncated at width - 2. */
+  nameWidth?: number;
+  /** Columnar only: width of the message column. */
+  messageWidth?: number;
+  /** Columnar only: message color for failed results. */
+  failureColor?: string;
+  /** Columnar only: wrap details in parentheses instead of printing them bare. */
+  detailsInParens?: boolean;
 }
 
 export function getResultStyle(result: RepoOperationResult): {
@@ -52,12 +65,87 @@ export function getResultStyle(result: RepoOperationResult): {
   return { icon: "✗", color: "red" };
 }
 
+function ColumnarRow({
+  result,
+  nameWidth,
+  messageWidth,
+  failureColor,
+  detailsInParens,
+}: {
+  result: RepoOperationResult;
+  nameWidth: number;
+  messageWidth: number;
+  failureColor: string;
+  detailsInParens: boolean;
+}) {
+  const { icon, color } = getResultStyle(result);
+  const maxName = nameWidth - 2;
+
+  return (
+    <Box>
+      <Box width={3}>
+        <Text color={color}>{icon}</Text>
+      </Box>
+      <Box width={nameWidth}>
+        <Text>
+          {result.name.slice(0, maxName)}
+          {result.name.length > maxName ? "…" : ""}
+        </Text>
+      </Box>
+      <Box width={messageWidth}>
+        <Text color={result.success ? "green" : failureColor}>
+          {result.message}
+        </Text>
+      </Box>
+      {result.details && (
+        <Text dimColor>
+          {detailsInParens ? `(${result.details})` : result.details}
+        </Text>
+      )}
+      {result.error && <Text dimColor>({result.error})</Text>}
+    </Box>
+  );
+}
+
+function InlineRow({ result }: { result: RepoOperationResult }) {
+  const { icon, color } = getResultStyle(result);
+
+  return (
+    <Box flexDirection="column">
+      <Box>
+        <Text color={color}>{icon}</Text>
+        <Box marginLeft={1}>
+          <Text>{result.name}</Text>
+        </Box>
+        <Box marginLeft={1}>
+          <Text dimColor>
+            - {result.message}
+            {result.details && ` (${result.details})`}
+          </Text>
+        </Box>
+      </Box>
+      {result.error && (
+        <Box marginLeft={3}>
+          <Text color="red" dimColor>
+            {result.error}
+          </Text>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 export function ResultList({
   results,
   showOnly,
   maxShow = 50,
   title,
   titleColor,
+  columnar = false,
+  nameWidth = 28,
+  messageWidth = 16,
+  failureColor = "red",
+  detailsInParens = true,
 }: ResultListProps) {
   let filteredResults = results;
 
@@ -83,32 +171,20 @@ export function ResultList({
           {title} ({filteredResults.length}):
         </Text>
       )}
-      {showResults.map((result) => {
-        const { icon, color } = getResultStyle(result);
-        return (
-          <Box key={result.name} flexDirection="column">
-            <Box>
-              <Text color={color}>{icon}</Text>
-              <Box marginLeft={1}>
-                <Text>{result.name}</Text>
-              </Box>
-              <Box marginLeft={1}>
-                <Text dimColor>
-                  - {result.message}
-                  {result.details && ` (${result.details})`}
-                </Text>
-              </Box>
-            </Box>
-            {result.error && (
-              <Box marginLeft={3}>
-                <Text color="red" dimColor>
-                  {result.error}
-                </Text>
-              </Box>
-            )}
-          </Box>
-        );
-      })}
+      {showResults.map((result) =>
+        columnar ? (
+          <ColumnarRow
+            key={result.name}
+            result={result}
+            nameWidth={nameWidth}
+            messageWidth={messageWidth}
+            failureColor={failureColor}
+            detailsInParens={detailsInParens}
+          />
+        ) : (
+          <InlineRow key={result.name} result={result} />
+        ),
+      )}
       {remaining > 0 && <Text dimColor>... and {remaining} more</Text>}
     </Box>
   );

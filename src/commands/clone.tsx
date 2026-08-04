@@ -117,6 +117,11 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
 
         const host = options.host || ghConfig.host;
 
+        if (isCancelRequested()) {
+          setPhase("cancelled");
+          return;
+        }
+
         setPhase("fetching");
         const allRepos = await listRepos(targetOrg, {
           config: { host, apiUrl: ghConfig.apiUrl },
@@ -162,6 +167,10 @@ export function CloneApp({ options, onComplete }: CloneAppProps) {
           }
           if (!isMounted()) return;
           setResults(dryRunResults);
+          if (isCancelRequested()) {
+            setPhase("cancelled");
+            return;
+          }
           if (options.interactive) {
             setPhase("confirmLiveRun");
           } else {

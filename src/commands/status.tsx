@@ -161,8 +161,8 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
   const progress =
     statusRun.progress.total > 0 ? statusRun.progress : fetchRun.progress;
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repoCount === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   if (phase === "fetching" || phase === "checking" || phase === "cancelling") {
@@ -187,6 +187,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
               maxShow={8}
               title="Errors"
               titleColor="red"
+              columnar
             />
           </Box>
         )}
@@ -208,6 +209,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
           maxShow={30}
           title="Errors"
           titleColor="red"
+          columnar
         />
 
         {repos.length > 0 && (
@@ -297,6 +299,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
           maxShow={10}
           title="Errors"
           titleColor="red"
+          columnar
         />
 
         <StatusTable repos={dirtyRepos} showClean={false} />
@@ -385,6 +388,7 @@ export function StatusApp({ options, onComplete }: StatusAppProps) {
         maxShow={10}
         title="Errors"
         titleColor="red"
+        columnar
       />
 
       <Box marginTop={1}>

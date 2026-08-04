@@ -183,8 +183,27 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView message="Finding repositories with changes..." />;
+  if (
+    phase === "finding" ||
+    (phase === "cancelling" && dirtyRepos.length === 0)
+  ) {
+    return (
+      <FindingView
+        message="Finding repositories with changes..."
+        cancelling={phase === "cancelling"}
+      />
+    );
+  }
+
+  // Cancelled before any cleaning started (Esc while finding, or declining the
+  // destructive prompt): a summary here would claim repositories were cleaned.
+  if (phase === "cancelled" && results.length === 0) {
+    return (
+      <Box flexDirection="column" padding={1}>
+        <Text color="yellow">Cleanup cancelled.</Text>
+        <ReturnHint visible={!!onComplete} />
+      </Box>
+    );
   }
 
   if (phase === "done" && dirtyRepos.length === 0 && results.length === 0) {
@@ -337,7 +356,10 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
 
       {(phase === "done" || phase === "cancelled") && (
         <>
-          <Summary title={phase === "cancelled" ? "Cancelled" : "Summary"}>
+          <Summary
+            title={phase === "cancelled" ? "Cancelled" : "Summary"}
+            width={40}
+          >
             <SummaryRow
               label="Repositories cleaned"
               value={dirtyRepos.length}

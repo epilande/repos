@@ -35,19 +35,32 @@ export function OperationHeader({
 
 interface FindingViewProps {
   message?: string;
+  cancelling?: boolean;
 }
 
 export function FindingView({
   message = "Finding repositories...",
+  cancelling = false,
 }: FindingViewProps) {
   return (
-    <Box padding={1}>
-      <Text color="cyan">
-        <Spinner type="dots" />
-      </Text>
-      <Box marginLeft={1}>
-        <Text>{message}</Text>
+    <Box flexDirection="column" padding={1}>
+      <Box>
+        <Text color={cancelling ? "yellow" : "cyan"}>
+          <Spinner type="dots" />
+        </Text>
+        <Box marginLeft={1}>
+          {cancelling ? (
+            <Text color="yellow">Cancelling...</Text>
+          ) : (
+            <Text>{message}</Text>
+          )}
+        </Box>
       </Box>
+      {!cancelling && isInteractive() && (
+        <Box marginTop={1}>
+          <Text dimColor>Esc Cancel</Text>
+        </Box>
+      )}
     </Box>
   );
 }

@@ -10,12 +10,24 @@ export interface ParallelRun<T> {
   results: T[];
   setResults: (results: T[]) => void;
   progress: ProgressState;
+  /**
+   * Runs `operation` over `items` and resolves once every item settled or a
+   * cancel was requested.
+   *
+   * Cancellation is sticky: `run` never resets the cancel flag, so a cancel
+   * requested before (or during) a run keeps applying to it. Callers starting a
+   * second run after a cancel must call `resetCancel` themselves, right before
+   * calling `run`. Resetting inside `run` would swallow a cancel that arrived
+   * between the caller's `isCancelRequested` check and the run starting.
+   */
   run: <U>(
     items: U[],
     operation: (item: U, index: number) => Promise<T | null>,
     concurrency: number,
   ) => Promise<{ results: T[]; cancelled: boolean }>;
+  /** Requests cancellation. Sticky until `resetCancel` is called. */
   requestCancel: () => void;
+  /** Clears a requested cancel. Call before starting a follow-up run. */
   resetCancel: () => void;
   isCancelRequested: () => boolean;
   isMounted: () => boolean;

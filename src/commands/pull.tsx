@@ -79,6 +79,8 @@ function PullResults({
         maxShow={maxShow}
         title="Updated"
         titleColor="green"
+        columnar
+        failureColor="yellow"
       />
 
       {buckets.upToDate.length > 0 && (
@@ -86,7 +88,14 @@ function PullResults({
           <Text color="green">
             Already up-to-date: {buckets.upToDate.length} repos
           </Text>
-          {showAll && <ResultList results={buckets.upToDate} maxShow={20} />}
+          {showAll && (
+            <ResultList
+              results={buckets.upToDate}
+              maxShow={20}
+              columnar
+              failureColor="yellow"
+            />
+          )}
         </Box>
       )}
 
@@ -95,6 +104,8 @@ function PullResults({
         maxShow={maxShow}
         title="Diverged"
         titleColor="yellow"
+        columnar
+        failureColor="yellow"
       />
 
       <ResultList
@@ -102,6 +113,8 @@ function PullResults({
         maxShow={maxShow}
         title="Skipped"
         titleColor="yellow"
+        columnar
+        failureColor="yellow"
       />
 
       <ResultList
@@ -109,6 +122,8 @@ function PullResults({
         maxShow={maxShow}
         title="Errors"
         titleColor="red"
+        columnar
+        failureColor="yellow"
       />
     </Box>
   );
@@ -151,7 +166,8 @@ export function PullApp({ options, onComplete }: PullAppProps) {
     async function runUpdate() {
       try {
         const config = await loadConfig();
-        const concurrency = options.parallel ?? config.parallel ?? DEFAULT_CONFIG.parallel;
+        const concurrency =
+          options.parallel ?? config.parallel ?? DEFAULT_CONFIG.parallel;
         if (!isMounted()) return;
         setParallel(concurrency);
 
@@ -269,8 +285,8 @@ export function PullApp({ options, onComplete }: PullAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   const updated = buckets.updated.length;

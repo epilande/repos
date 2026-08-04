@@ -77,8 +77,8 @@ export function DiffApp({ options, onComplete }: DiffAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   const configuredMaxLines =

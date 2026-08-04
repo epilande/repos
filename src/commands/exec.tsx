@@ -93,8 +93,8 @@ export function ExecApp({ options, onComplete }: ExecAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   const duration = Math.round((Date.now() - startTime) / 1000);

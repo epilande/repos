@@ -84,8 +84,8 @@ export function CheckoutApp({ options, onComplete }: CheckoutAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   const duration = Math.round((Date.now() - startTime) / 1000);
@@ -116,7 +116,13 @@ export function CheckoutApp({ options, onComplete }: CheckoutAppProps) {
       />
 
       <Box flexDirection="column" marginBottom={1}>
-        <ResultList results={results} maxShow={results.length} />
+        <ResultList
+          results={results}
+          maxShow={results.length}
+          columnar
+          failureColor="yellow"
+          detailsInParens={false}
+        />
       </Box>
 
       <Summary title={phase === "cancelled" ? "Cancelled" : "Summary"}>

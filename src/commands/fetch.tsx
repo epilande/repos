@@ -42,6 +42,7 @@ function FetchResults({
             maxShow={maxShow}
             title="Fetched"
             titleColor="green"
+            columnar
           />
         ) : (
           <Box flexDirection="column" marginBottom={1}>
@@ -60,6 +61,7 @@ function FetchResults({
         maxShow={maxShow}
         title="Errors"
         titleColor="red"
+        columnar
       />
     </Box>
   );
@@ -110,8 +112,8 @@ export function FetchApp({ options, onComplete }: FetchAppProps) {
     return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return <FindingView />;
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
   const duration = Math.round((Date.now() - startTime) / 1000);
