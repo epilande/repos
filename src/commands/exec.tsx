@@ -1,20 +1,23 @@
-import React, { useState, useEffect, useRef } from "react";
-import { render, Box, Text, useInput } from "ink";
-import Spinner from "ink-spinner";
-import { findRepos, filterRepos } from "../lib/repos.js";
+import React, { useMemo } from "react";
+import { render, Box, Text } from "ink";
 import { execInRepo, type ExecResult } from "../lib/git.js";
-import { loadConfig } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
-import { ProgressBar } from "../components/ProgressBar.js";
-import { Divider } from "../components/Divider.js";
+import { useRepoOperation } from "../hooks/useRepoOperation.js";
+import { useCommandLifecycle } from "../hooks/useCommandLifecycle.js";
+import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
+import {
+  OperationHeader,
+  FindingView,
+  ErrorView,
+  OperationProgress,
+  CancelledNotice,
+} from "../components/OperationView.js";
 import type { ExecOptions } from "../types.js";
 
 interface ExecAppProps {
   options: ExecOptions;
   onComplete?: () => void;
 }
-
-type Phase = "finding" | "executing" | "cancelling" | "done" | "cancelled";
 
 function ResultOutput({
   result,
@@ -53,143 +56,47 @@ function ResultOutput({
 }
 
 export function ExecApp({ options, onComplete }: ExecAppProps) {
-  const [phase, setPhase] = useState<Phase>("finding");
-  const [repos, setRepos] = useState<string[]>([]);
-  const [results, setResults] = useState<ExecResult[]>([]);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
-  const [error, setError] = useState<string | null>(null);
-  const [startTime] = useState(Date.now());
-  const [parallel, setParallel] = useState(10);
-  const cancelledRef = useRef(false);
+  const {
+    phase,
+    repos,
+    results,
+    progress,
+    error,
+    parallel,
+    startTime,
+    cancel,
+  } = useRepoOperation<ExecResult>({
+    basePath: options.basePath,
+    filter: options.filter,
+    parallel: options.parallel,
+    validate: () => (!options.command ? "No command specified" : null),
+    operation: (repoPath) => execInRepo(repoPath, options.command),
+  });
 
-  useEffect(() => {
-    if (!onComplete && (phase === "done" || phase === "cancelled")) {
-      setTimeout(() => process.exit(0), 100);
-    }
-  }, [phase, onComplete]);
+  useCommandLifecycle({
+    canCancel: phase === "finding" || phase === "running",
+    isDone: phase === "done" || phase === "cancelled",
+    onCancel: cancel,
+    onComplete,
+  });
 
-  useEffect(() => {
-    async function runExec() {
-      try {
-        if (!options.command) {
-          setError("No command specified");
-          setPhase("done");
-          return;
-        }
-
-        const config = await loadConfig();
-        const parallelCount = options.parallel ?? config.parallel ?? 10;
-        setParallel(parallelCount);
-
-        let repoPaths = await findRepos(options.basePath);
-
-        if (repoPaths.length === 0) {
-          setError("No repositories found in current directory");
-          setPhase("done");
-          return;
-        }
-
-        if (options.filter) {
-          repoPaths = filterRepos(repoPaths, options.filter);
-          if (repoPaths.length === 0) {
-            setError(`No repositories match pattern: ${options.filter}`);
-            setPhase("done");
-            return;
-          }
-        }
-
-        setRepos(repoPaths);
-        setProgress({ completed: 0, total: repoPaths.length });
-        setPhase("executing");
-
-        const allResults: ExecResult[] = [];
-        let completed = 0;
-        let index = 0;
-        let wasCancelled = false;
-
-        const processNext = async (): Promise<void> => {
-          while (index < repoPaths.length) {
-            if (cancelledRef.current) {
-              wasCancelled = true;
-              return;
-            }
-            const currentIndex = index++;
-            const repoPath = repoPaths[currentIndex];
-            const result = await execInRepo(repoPath, options.command);
-
-            allResults[currentIndex] = result;
-            completed++;
-            setProgress({ completed, total: repoPaths.length });
-            setResults([...allResults.filter(Boolean)]);
-          }
-        };
-
-        const workers = Array(Math.min(parallelCount, repoPaths.length))
-          .fill(null)
-          .map(() => processNext());
-
-        await Promise.all(workers);
-
-        setResults(allResults.filter(Boolean));
-        setPhase(wasCancelled ? "cancelled" : "done");
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-        setPhase("done");
-      }
-    }
-
-    runExec();
-  }, [options]);
-
-  useInput(
-    (_, key) => {
-      if (key.escape) {
-        if (phase === "executing") {
-          cancelledRef.current = true;
-          setPhase("cancelling");
-        } else if ((phase === "done" || phase === "cancelled") && onComplete) {
-          onComplete();
-        }
-      } else if (
-        key.delete &&
-        (phase === "done" || phase === "cancelled") &&
-        onComplete
-      ) {
-        onComplete();
-      }
-    },
-    { isActive: isInteractive() },
+  const { successful, failed, withOutput } = useMemo(
+    () => ({
+      successful: results.filter((r) => r.success).length,
+      failed: results.filter((r) => !r.success).length,
+      withOutput: results.filter((r) => r.output).length,
+    }),
+    [results],
   );
 
   if (error) {
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text color="red">Error: {error}</Text>
-        {onComplete && (
-          <Box marginTop={1}>
-            <Text dimColor>⌫/Esc Back</Text>
-          </Box>
-        )}
-      </Box>
-    );
+    return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Finding repositories...</Text>
-        </Box>
-      </Box>
-    );
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
-  const successful = results.filter((r) => r.success).length;
-  const failed = results.filter((r) => !r.success).length;
-  const withOutput = results.filter((r) => r.output).length;
   const duration = Math.round((Date.now() - startTime) / 1000);
 
   const displayCmd = options.command
@@ -200,44 +107,17 @@ export function ExecApp({ options, onComplete }: ExecAppProps) {
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Box marginBottom={1}>
-        <Text bold color="cyan">
-          Exec: {displayCmd}
-        </Text>
-        <Text dimColor>
-          {" "}
-          • {repos.length} repos • parallel: {parallel}
-        </Text>
-      </Box>
+      <OperationHeader
+        title={`Exec: ${displayCmd}`}
+        repoCount={repos.length}
+        parallel={parallel}
+      />
 
-      {(phase === "executing" || phase === "cancelling") && (
-        <>
-          <Box marginBottom={1}>
-            <ProgressBar
-              value={progress.completed}
-              total={progress.total}
-              width={40}
-            />
-          </Box>
-          {phase === "cancelling" ? (
-            <Box marginTop={1}>
-              <Text color="yellow">
-                <Spinner type="dots" />
-              </Text>
-              <Box marginLeft={1}>
-                <Text color="yellow">
-                  Cancelling... waiting for in-progress operations to finish
-                </Text>
-              </Box>
-            </Box>
-          ) : (
-            isInteractive() && (
-              <Box marginTop={1}>
-                <Text dimColor>Esc Cancel</Text>
-              </Box>
-            )
-          )}
-        </>
+      {(phase === "running" || phase === "cancelling") && (
+        <OperationProgress
+          progress={progress}
+          cancelling={phase === "cancelling"}
+        />
       )}
 
       {(phase === "done" || phase === "cancelled") && (
@@ -253,71 +133,34 @@ export function ExecApp({ options, onComplete }: ExecAppProps) {
       )}
 
       {(phase === "done" || phase === "cancelled") && (
-        <Box flexDirection="column" marginTop={1}>
-          <Divider marginTop={0} marginBottom={1} />
-          <Box flexDirection="column">
-            <Text bold>{phase === "cancelled" ? "Cancelled" : "Summary"}:</Text>
-            <Box>
-              <Box width={25}>
-                <Text>Repositories processed:</Text>
-              </Box>
-              <Text>{results.length}</Text>
-            </Box>
-            {successful > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="green">Successful:</Text>
-                </Box>
-                <Text color="green">{successful}</Text>
-              </Box>
-            )}
-            {failed > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="red">Failed:</Text>
-                </Box>
-                <Text color="red">{failed}</Text>
-              </Box>
-            )}
-            {options.quiet && (
-              <Box>
-                <Box width={25}>
-                  <Text dimColor>With output:</Text>
-                </Box>
-                <Text dimColor>{withOutput}</Text>
-              </Box>
-            )}
-            {phase === "cancelled" && repos.length - results.length > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Not processed:</Text>
-                </Box>
-                <Text color="yellow">{repos.length - results.length}</Text>
-              </Box>
-            )}
-            <Box>
-              <Box width={25}>
-                <Text dimColor>Duration:</Text>
-              </Box>
-              <Text dimColor>{duration}s</Text>
-            </Box>
-          </Box>
-        </Box>
+        <Summary title={phase === "cancelled" ? "Cancelled" : "Summary"}>
+          <SummaryRow label="Repositories processed" value={results.length} />
+          {successful > 0 && (
+            <SummaryRow label="Successful" value={successful} color="green" />
+          )}
+          {failed > 0 && (
+            <SummaryRow label="Failed" value={failed} color="red" />
+          )}
+          {options.quiet && (
+            <SummaryRow label="With output" value={withOutput} dimColor />
+          )}
+          {phase === "cancelled" && repos.length - results.length > 0 && (
+            <SummaryRow
+              label="Not processed"
+              value={repos.length - results.length}
+              color="yellow"
+            />
+          )}
+          <SummaryRow label="Duration" value={`${duration}s`} dimColor />
+        </Summary>
       )}
 
       {phase === "cancelled" && (
-        <Box marginTop={1}>
-          <Text color="yellow">
-            Operation cancelled. {results.length} of {repos.length} repositories
-            processed.
-          </Text>
-        </Box>
+        <CancelledNotice processed={results.length} total={repos.length} />
       )}
 
-      {(phase === "done" || phase === "cancelled") && onComplete && (
-        <Box marginTop={1}>
-          <Text dimColor>⌫/Esc Back</Text>
-        </Box>
+      {(phase === "done" || phase === "cancelled") && (
+        <ReturnHint visible={!!onComplete} />
       )}
     </Box>
   );

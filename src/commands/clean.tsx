@@ -1,17 +1,20 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { render, Box, Text, useInput } from "ink";
-import Spinner from "ink-spinner";
-import { findRepos, filterRepos, getAllRepoStatuses } from "../lib/repos.js";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { render, Box, Text } from "ink";
+import { discoverRepos, getAllRepoStatuses } from "../lib/repos.js";
 import { cleanRepo } from "../lib/git.js";
 import { isInteractive } from "../lib/tty.js";
+import { useParallelRun } from "../hooks/useParallelRun.js";
+import { useCommandLifecycle } from "../hooks/useCommandLifecycle.js";
 import { Confirm } from "../components/Confirm.js";
-import { ProgressBar } from "../components/ProgressBar.js";
-import {
-  RepoList,
-  ResultList,
-  OperationStats,
-} from "../components/RepoList.js";
+import { RepoList, ResultList } from "../components/RepoList.js";
 import { Divider } from "../components/Divider.js";
+import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
+import {
+  FindingView,
+  ErrorView,
+  OperationProgress,
+  CancelledNotice,
+} from "../components/OperationView.js";
 import type {
   CleanupOptions,
   RepoStatus,
@@ -35,49 +38,56 @@ type Phase =
 export function CleanApp({ options, onComplete }: CleanAppProps) {
   const [phase, setPhase] = useState<Phase>("finding");
   const [dirtyRepos, setDirtyRepos] = useState<RepoStatus[]>([]);
-  const [results, setResults] = useState<RepoOperationResult[]>([]);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
   const [error, setError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(Date.now());
   const [isDryRun, setIsDryRun] = useState(options.dryRun ?? false);
-  const [runKey, setRunKey] = useState(0);
-  const cancelledRef = useRef(false);
+  const cleanRun = useParallelRun<RepoOperationResult>();
+
+  const { run, isCancelRequested, isMounted, requestCancel, resetCancel } =
+    cleanRun;
+  const results = cleanRun.results;
+
+  const runCleanup = useCallback(
+    async (repos: RepoStatus[]) => {
+      try {
+        const { cancelled } = await run(
+          repos,
+          (repo) => cleanRepo(repo.path, options.all),
+          1,
+        );
+        if (!isMounted()) return;
+        setPhase(cancelled ? "cancelled" : "done");
+      } catch (err) {
+        if (!isMounted()) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setPhase("done");
+      }
+    },
+    [run, isMounted, options.all],
+  );
 
   useEffect(() => {
-    if (
-      dirtyRepos.length > 0 &&
-      !isDryRun &&
-      (phase === "confirming" || phase === "cleaning")
-    ) {
-      return;
-    }
-
     async function findDirtyRepos() {
       try {
-        let repoPaths = await findRepos(options.basePath);
-
-        if (repoPaths.length === 0) {
-          setError("No repositories found in current directory");
-          setPhase("done");
-          return;
-        }
-
-        if (options.filter) {
-          repoPaths = filterRepos(repoPaths, options.filter);
-          if (repoPaths.length === 0) {
-            setError(`No repositories match pattern: ${options.filter}`);
-            setPhase("done");
-            return;
-          }
-        }
+        const repoPaths = await discoverRepos({
+          basePath: options.basePath,
+          filter: options.filter,
+        });
 
         const statuses = await getAllRepoStatuses(repoPaths);
+        if (!isMounted()) return;
 
         const dirty = statuses.filter((s) => {
           if (s.modified > 0 || s.staged > 0 || s.deleted > 0) return true;
           if (options.all && s.untracked > 0) return true;
           return false;
         });
+
+        if (isCancelRequested()) {
+          setDirtyRepos(dirty);
+          setPhase("cancelled");
+          return;
+        }
 
         if (dirty.length === 0) {
           setDirtyRepos([]);
@@ -87,7 +97,7 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
 
         setDirtyRepos(dirty);
 
-        if (isDryRun) {
+        if (options.dryRun) {
           if (options.interactive) {
             setPhase("confirmLiveRun");
           } else {
@@ -95,6 +105,7 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
           }
         } else if (options.force) {
           setPhase("cleaning");
+          await runCleanup(dirty);
         } else if (!isInteractive()) {
           setError(
             "Cannot confirm destructive operation in non-interactive mode. Use --force to skip confirmation or --dry-run to preview.",
@@ -104,66 +115,41 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
           setPhase("confirming");
         }
       } catch (err) {
+        if (!isMounted()) return;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("done");
       }
     }
 
     findDirtyRepos();
-  }, [options, isDryRun, runKey, dirtyRepos.length, phase]);
-
-  useEffect(() => {
-    if (phase !== "cleaning") return;
-
-    async function runCleanup() {
-      const allResults: RepoOperationResult[] = [];
-      setProgress({ completed: 0, total: dirtyRepos.length });
-      let wasCancelled = false;
-
-      for (let i = 0; i < dirtyRepos.length; i++) {
-        if (cancelledRef.current) {
-          wasCancelled = true;
-          break;
-        }
-        const repo = dirtyRepos[i];
-        const result = await cleanRepo(repo.path, options.all);
-        allResults.push(result);
-        setProgress({ completed: i + 1, total: dirtyRepos.length });
-        setResults([...allResults]);
-      }
-
-      setPhase(wasCancelled ? "cancelled" : "done");
-    }
-
-    runCleanup();
-  }, [phase, dirtyRepos, options.all]);
+  }, [options, runCleanup, isCancelRequested, isMounted]);
 
   const handleConfirm = useCallback(() => {
-    cancelledRef.current = false;
+    resetCancel();
     setPhase("cleaning");
-  }, []);
+    runCleanup(dirtyRepos);
+  }, [resetCancel, runCleanup, dirtyRepos]);
 
   const handleCancel = useCallback(() => {
     if (onComplete) {
       onComplete();
     } else {
-      process.exit(0);
+      setPhase("cancelled");
     }
   }, [onComplete]);
 
   const handleProceedWithLiveRun = useCallback(() => {
-    cancelledRef.current = false;
-    setResults([]);
-    setProgress({ completed: 0, total: 0 });
+    resetCancel();
     setError(null);
     setStartTime(Date.now());
     setIsDryRun(false);
     if (options.force) {
       setPhase("cleaning");
+      runCleanup(dirtyRepos);
     } else {
       setPhase("confirming");
     }
-  }, [options.force]);
+  }, [resetCancel, options.force, runCleanup, dirtyRepos]);
 
   const handleCancelLiveRun = useCallback(() => {
     if (onComplete) {
@@ -173,54 +159,49 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
     }
   }, [onComplete]);
 
-  useEffect(() => {
-    if (!onComplete && (phase === "done" || phase === "cancelled")) {
-      setTimeout(() => process.exit(0), 100);
-    }
-  }, [phase, onComplete]);
+  const cancel = useCallback(() => {
+    requestCancel();
+    setPhase((p) => (p === "finding" || p === "cleaning" ? "cancelling" : p));
+  }, [requestCancel]);
 
-  useInput(
-    (input, key) => {
-      if (key.escape) {
-        if (phase === "cleaning") {
-          cancelledRef.current = true;
-          setPhase("cancelling");
-        } else if ((phase === "done" || phase === "cancelled") && onComplete) {
-          onComplete();
-        }
-      } else if (
-        key.delete &&
-        (phase === "done" || phase === "cancelled") &&
-        onComplete
-      ) {
-        onComplete();
-      }
-    },
-    { isActive: isInteractive() },
+  useCommandLifecycle({
+    canCancel: phase === "finding" || phase === "cleaning",
+    isDone: phase === "done" || phase === "cancelled",
+    onCancel: cancel,
+    onComplete,
+  });
+
+  const { successful, failed } = useMemo(
+    () => ({
+      successful: results.filter((r) => r.success).length,
+      failed: results.filter((r) => !r.success).length,
+    }),
+    [results],
   );
 
   if (error) {
+    return <ErrorView error={error} showReturnHint={!!onComplete} />;
+  }
+
+  if (
+    phase === "finding" ||
+    (phase === "cancelling" && dirtyRepos.length === 0)
+  ) {
     return (
-      <Box flexDirection="column" padding={1}>
-        <Text color="red">Error: {error}</Text>
-        {onComplete && (
-          <Box marginTop={1}>
-            <Text dimColor>⌫/Esc Back</Text>
-          </Box>
-        )}
-      </Box>
+      <FindingView
+        message="Finding repositories with changes..."
+        cancelling={phase === "cancelling"}
+      />
     );
   }
 
-  if (phase === "finding") {
+  // Cancelled before any cleaning started (Esc while finding, or declining the
+  // destructive prompt): a summary here would claim repositories were cleaned.
+  if (phase === "cancelled" && results.length === 0) {
     return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Finding repositories with changes...</Text>
-        </Box>
+      <Box flexDirection="column" padding={1}>
+        <Text color="yellow">Cleanup cancelled.</Text>
+        <ReturnHint visible={!!onComplete} />
       </Box>
     );
   }
@@ -229,11 +210,7 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
     return (
       <Box flexDirection="column" padding={1}>
         <Text color="green">✓ All repositories are already clean!</Text>
-        {onComplete && (
-          <Box marginTop={1}>
-            <Text dimColor>⌫/Esc Back</Text>
-          </Box>
-        )}
+        <ReturnHint visible={!!onComplete} />
       </Box>
     );
   }
@@ -338,9 +315,9 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
     );
   }
 
-  const successful = results.filter((r) => r.success).length;
-  const failed = results.filter((r) => !r.success).length;
   const duration = Math.round((Date.now() - startTime) / 1000);
+  const notProcessed =
+    phase === "cancelled" ? dirtyRepos.length - results.length : 0;
 
   return (
     <Box flexDirection="column" padding={1}>
@@ -351,33 +328,12 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
       </Box>
 
       {(phase === "cleaning" || phase === "cancelling") && (
-        <>
-          <Box marginBottom={1}>
-            <ProgressBar
-              value={progress.completed}
-              total={progress.total}
-              label="Progress:"
-            />
-          </Box>
-          {phase === "cancelling" ? (
-            <Box marginTop={1}>
-              <Text color="yellow">
-                <Spinner type="dots" />
-              </Text>
-              <Box marginLeft={1}>
-                <Text color="yellow">
-                  Cancelling... waiting for in-progress operations to finish
-                </Text>
-              </Box>
-            </Box>
-          ) : (
-            isInteractive() && (
-              <Box marginTop={1}>
-                <Text dimColor>Esc Cancel</Text>
-              </Box>
-            )
-          )}
-        </>
+        <OperationProgress
+          progress={cleanRun.progress}
+          cancelling={phase === "cancelling"}
+          width={30}
+          label="Progress:"
+        />
       )}
 
       {results.length > 0 && (
@@ -400,29 +356,34 @@ export function CleanApp({ options, onComplete }: CleanAppProps) {
 
       {(phase === "done" || phase === "cancelled") && (
         <>
-          <OperationStats
-            total={dirtyRepos.length}
-            successful={successful}
-            failed={failed}
-            skipped={
-              phase === "cancelled" ? dirtyRepos.length - results.length : 0
-            }
-            duration={duration}
-            operation="cleaned"
-          />
+          <Summary
+            title={phase === "cancelled" ? "Cancelled" : "Summary"}
+            width={40}
+          >
+            <SummaryRow
+              label="Repositories cleaned"
+              value={dirtyRepos.length}
+            />
+            <SummaryRow label="Successful" value={successful} color="green" />
+            {notProcessed > 0 && (
+              <SummaryRow
+                label="Not processed"
+                value={notProcessed}
+                color="yellow"
+              />
+            )}
+            {failed > 0 && (
+              <SummaryRow label="Failed" value={failed} color="red" />
+            )}
+            <SummaryRow label="Duration" value={`${duration}s`} dimColor />
+          </Summary>
           {phase === "cancelled" && (
-            <Box marginTop={1}>
-              <Text color="yellow">
-                Operation cancelled. {results.length} of {dirtyRepos.length}{" "}
-                repositories processed.
-              </Text>
-            </Box>
+            <CancelledNotice
+              processed={results.length}
+              total={dirtyRepos.length}
+            />
           )}
-          {onComplete && (
-            <Box marginTop={1}>
-              <Text dimColor>⌫/Esc Back</Text>
-            </Box>
-          )}
+          <ReturnHint visible={!!onComplete} />
         </>
       )}
     </Box>

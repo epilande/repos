@@ -96,7 +96,7 @@ describe("CloneApp", () => {
 
       const frame = lastFrame()!;
       expect(frame).not.toContain("Failed:");
-      expect(frame).toContain(`Cloned: ${repoNames.length}`);
+      expect(frame).toMatch(new RegExp(`Cloned:\\s+${repoNames.length}`));
       unmount();
     } finally {
       await cleanup();
@@ -179,7 +179,7 @@ describe("CloneApp", () => {
 
       const frame = lastFrame()!;
       expect(frame).not.toContain("Failed:");
-      expect(frame).toContain(`Cloned: ${repoNames.length}`);
+      expect(frame).toMatch(new RegExp(`Cloned:\\s+${repoNames.length}`));
       unmount();
     } finally {
       await cleanup();
@@ -223,6 +223,40 @@ describe("CloneApp", () => {
       await cleanup();
     }
   }, 60000);
+
+  test("escape while fetching shows the cancelling notice", async () => {
+    // Never resolves, so the app stays in the fetching phase until we cancel.
+    listReposSpy.mockImplementation(() => new Promise(() => {}));
+
+    const { CloneApp } = await loadCloneApp();
+
+    try {
+      const { lastFrame, stdin, unmount } = render(
+        <CloneApp options={{ org: "test-org" }} onComplete={() => {}} />,
+      );
+
+      await waitFor(
+        () => lastFrame()?.includes("Fetching repositories") ?? false,
+        10000,
+      );
+
+      for (
+        let attempt = 0;
+        attempt < 5 && !lastFrame()?.includes("Cancelling...");
+        attempt++
+      ) {
+        stdin.write("\x1B");
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      const frame = lastFrame()!;
+      expect(frame).toContain("Cancelling...");
+      expect(frame).not.toContain("Progress");
+      unmount();
+    } finally {
+      await cleanup();
+    }
+  });
 
   test("escape key calls onComplete when done", async () => {
     const { fakeRepos } = await setupBareRepos(bareDir, ["esc-repo"]);
@@ -276,7 +310,7 @@ describe("CloneApp", () => {
 
       const frame = lastFrame()!;
       expect(frame).not.toContain("Failed:");
-      expect(frame).toContain("Pulled: 1");
+      expect(frame).toMatch(/Pulled:\s+1\b/);
       unmount();
     } finally {
       await cleanup();
@@ -304,9 +338,9 @@ describe("CloneApp", () => {
 
       const frame = lastFrame()!;
       expect(frame).not.toContain("Failed:");
-      expect(frame).toContain("Skipped: 1");
-      expect(frame).toContain("Pulled: 0");
-      expect(frame).toContain("Cloned: 0");
+      expect(frame).toMatch(/Skipped:\s+1\b/);
+      expect(frame).toMatch(/Pulled:\s+0\b/);
+      expect(frame).toMatch(/Cloned:\s+0\b/);
       unmount();
     } finally {
       await cleanup();
@@ -335,9 +369,9 @@ describe("CloneApp", () => {
 
       const frame = lastFrame()!;
       expect(frame).not.toContain("Failed:");
-      expect(frame).toContain("Cloned: 1");
-      expect(frame).toContain("Skipped: 1");
-      expect(frame).toContain("Pulled: 0");
+      expect(frame).toMatch(/Cloned:\s+1\b/);
+      expect(frame).toMatch(/Skipped:\s+1\b/);
+      expect(frame).toMatch(/Pulled:\s+0\b/);
       unmount();
     } finally {
       await cleanup();

@@ -1,14 +1,27 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { render, Box, Text, useInput } from "ink";
-import Spinner from "ink-spinner";
-import { findRepos, filterRepos } from "../lib/repos.js";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { render, Box, Text } from "ink";
+import { discoverRepos, getRepoName } from "../lib/repos.js";
 import { pullRepo, fetchRepo, getRepoStatus } from "../lib/git.js";
 import { loadConfig } from "../lib/config.js";
 import { isInteractive } from "../lib/tty.js";
-import { ProgressBar } from "../components/ProgressBar.js";
+import { useParallelRun } from "../hooks/useParallelRun.js";
+import { useCommandLifecycle } from "../hooks/useCommandLifecycle.js";
 import { Confirm } from "../components/Confirm.js";
 import { Divider } from "../components/Divider.js";
-import type { UpdateOptions, RepoOperationResult } from "../types.js";
+import { ResultList } from "../components/RepoList.js";
+import { Summary, SummaryRow, ReturnHint } from "../components/Summary.js";
+import {
+  OperationHeader,
+  FindingView,
+  ErrorView,
+  OperationProgress,
+  CancelledNotice,
+} from "../components/OperationView.js";
+import {
+  DEFAULT_CONFIG,
+  type UpdateOptions,
+  type RepoOperationResult,
+} from "../types.js";
 
 interface PullAppProps {
   options: UpdateOptions;
@@ -50,134 +63,68 @@ function bucketResults(results: RepoOperationResult[]): ResultBuckets {
   return buckets;
 }
 
-function getResultIcon(result: RepoOperationResult): {
-  icon: string;
-  color: string;
-} {
-  if (result.success) {
-    if (result.message === "updated" || result.message === "would update") {
-      return { icon: "↓", color: "green" };
-    }
-    return { icon: "✓", color: "green" };
-  }
-  if (result.message === "skipped" || result.message === "would fail") {
-    return { icon: "⚠", color: "yellow" };
-  }
-  return { icon: "✗", color: "red" };
-}
-
-function ResultRow({ result }: { result: RepoOperationResult }) {
-  const { icon, color } = getResultIcon(result);
-
-  return (
-    <Box>
-      <Box width={3}>
-        <Text color={color}>{icon}</Text>
-      </Box>
-      <Box width={28}>
-        <Text>
-          {result.name.slice(0, 26)}
-          {result.name.length > 26 ? "…" : ""}
-        </Text>
-      </Box>
-      <Box width={16}>
-        <Text color={result.success ? "green" : "yellow"}>
-          {result.message}
-        </Text>
-      </Box>
-      {result.details && <Text dimColor>({result.details})</Text>}
-      {result.error && <Text dimColor>({result.error})</Text>}
-    </Box>
-  );
-}
-
-function ResultsTable({
-  results,
-  showAll = false,
+function PullResults({
+  buckets,
+  showAll,
 }: {
-  results: RepoOperationResult[];
-  showAll?: boolean;
+  buckets: ResultBuckets;
+  showAll: boolean;
 }) {
-  const { updated, upToDate, diverged, skipped, errors } =
-    bucketResults(results);
-
   const maxShow = showAll ? 100 : 8;
 
   return (
     <Box flexDirection="column">
-      {/* Updated repos */}
-      {updated.length > 0 && (
+      <ResultList
+        results={buckets.updated}
+        maxShow={maxShow}
+        title="Updated"
+        titleColor="green"
+        columnar
+        failureColor="yellow"
+      />
+
+      {buckets.upToDate.length > 0 && (
         <Box flexDirection="column" marginBottom={1}>
-          <Text color="green" bold>
-            Updated ({updated.length}):
+          <Text color="green">
+            Already up-to-date: {buckets.upToDate.length} repos
           </Text>
-          {updated.slice(0, maxShow).map((r) => (
-            <ResultRow key={r.name} result={r} />
-          ))}
-          {updated.length > maxShow && (
-            <Text dimColor> ... and {updated.length - maxShow} more</Text>
+          {showAll && (
+            <ResultList
+              results={buckets.upToDate}
+              maxShow={20}
+              columnar
+              failureColor="yellow"
+            />
           )}
         </Box>
       )}
 
-      {/* Up to date repos (collapsed unless showAll) */}
-      {upToDate.length > 0 && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text color="green">Already up-to-date: {upToDate.length} repos</Text>
-          {showAll &&
-            upToDate
-              .slice(0, 20)
-              .map((r) => <ResultRow key={r.name} result={r} />)}
-          {showAll && upToDate.length > 20 && (
-            <Text dimColor> ... and {upToDate.length - 20} more</Text>
-          )}
-        </Box>
-      )}
+      <ResultList
+        results={buckets.diverged}
+        maxShow={maxShow}
+        title="Diverged"
+        titleColor="yellow"
+        columnar
+        failureColor="yellow"
+      />
 
-      {/* Diverged repos (dry-run only) */}
-      {diverged.length > 0 && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text color="yellow" bold>
-            Diverged ({diverged.length}):
-          </Text>
-          {diverged.slice(0, maxShow).map((r) => (
-            <ResultRow key={r.name} result={r} />
-          ))}
-          {diverged.length > maxShow && (
-            <Text dimColor> ... and {diverged.length - maxShow} more</Text>
-          )}
-        </Box>
-      )}
+      <ResultList
+        results={buckets.skipped}
+        maxShow={maxShow}
+        title="Skipped"
+        titleColor="yellow"
+        columnar
+        failureColor="yellow"
+      />
 
-      {/* Skipped repos */}
-      {skipped.length > 0 && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text color="yellow" bold>
-            Skipped ({skipped.length}):
-          </Text>
-          {skipped.slice(0, maxShow).map((r) => (
-            <ResultRow key={r.name} result={r} />
-          ))}
-          {skipped.length > maxShow && (
-            <Text dimColor> ... and {skipped.length - maxShow} more</Text>
-          )}
-        </Box>
-      )}
-
-      {/* Errors */}
-      {errors.length > 0 && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text color="red" bold>
-            Errors ({errors.length}):
-          </Text>
-          {errors.slice(0, maxShow).map((r) => (
-            <ResultRow key={r.name} result={r} />
-          ))}
-          {errors.length > maxShow && (
-            <Text dimColor> ... and {errors.length - maxShow} more</Text>
-          )}
-        </Box>
-      )}
+      <ResultList
+        results={buckets.errors}
+        maxShow={maxShow}
+        title="Errors"
+        titleColor="red"
+        columnar
+        failureColor="yellow"
+      />
     </Box>
   );
 }
@@ -185,159 +132,102 @@ function ResultsTable({
 export function PullApp({ options, onComplete }: PullAppProps) {
   const [phase, setPhase] = useState<Phase>("finding");
   const [repos, setRepos] = useState<string[]>([]);
-  const [results, setResults] = useState<RepoOperationResult[]>([]);
-  const [progress, setProgress] = useState({ completed: 0, total: 0 });
+  const [reposToUpdate, setReposToUpdate] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState(Date.now());
-  const [parallel, setParallel] = useState(10);
+  const [parallel, setParallel] = useState(DEFAULT_CONFIG.parallel);
   const [isDryRun, setIsDryRun] = useState(options.dryRun ?? false);
-  const [runKey, setRunKey] = useState(0);
-  const [reposToUpdate, setReposToUpdate] = useState<string[]>([]);
-  const cancelledRef = useRef(false);
+  const pullRun = useParallelRun<RepoOperationResult>();
 
-  useEffect(() => {
-    if (!onComplete && (phase === "done" || phase === "cancelled")) {
-      setTimeout(() => process.exit(0), 100);
-    }
-  }, [phase, onComplete]);
+  const { run, isCancelRequested, isMounted, requestCancel, resetCancel } =
+    pullRun;
+  const results = pullRun.results;
 
-  const runUpdateOperations = useCallback(
-    async (repoPaths: string[], parallelCount: number) => {
-      const allResults: RepoOperationResult[] = [];
-      let completed = 0;
-      let index = 0;
-      let wasCancelled = false;
-
-      const processNext = async (): Promise<void> => {
-        while (index < repoPaths.length) {
-          if (cancelledRef.current) {
-            wasCancelled = true;
-            return;
-          }
-          const currentIndex = index++;
-          const repoPath = repoPaths[currentIndex];
-          const result = await pullRepo(repoPath);
-
-          allResults[currentIndex] = result;
-          completed++;
-          setProgress({ completed, total: repoPaths.length });
-          setResults([...allResults.filter(Boolean)]);
-        }
-      };
-
-      const workers = Array(Math.min(parallelCount, repoPaths.length))
-        .fill(null)
-        .map(() => processNext());
-
-      await Promise.all(workers);
-
-      setResults(allResults.filter(Boolean));
-      setPhase(wasCancelled ? "cancelled" : "done");
+  const runLiveUpdate = useCallback(
+    async (repoPaths: string[], concurrency: number) => {
+      try {
+        const { cancelled } = await run(
+          repoPaths,
+          (repoPath) => pullRepo(repoPath),
+          concurrency,
+        );
+        if (!isMounted()) return;
+        setPhase(cancelled ? "cancelled" : "done");
+      } catch (err) {
+        if (!isMounted()) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setPhase("done");
+      }
     },
-    [],
+    [run, isMounted],
   );
 
   useEffect(() => {
-    if (repos.length > 0 && !isDryRun && phase === "updating") {
-      return;
-    }
-
     async function runUpdate() {
       try {
         const config = await loadConfig();
-        const parallelCount = options.parallel ?? config.parallel ?? 10;
-        setParallel(parallelCount);
+        const concurrency =
+          options.parallel ?? config.parallel ?? DEFAULT_CONFIG.parallel;
+        if (!isMounted()) return;
+        setParallel(concurrency);
 
-        let repoPaths = await findRepos(options.basePath);
+        const repoPaths = await discoverRepos({
+          basePath: options.basePath,
+          filter: options.filter,
+        });
+        if (!isMounted()) return;
+        setRepos(repoPaths);
 
-        if (repoPaths.length === 0) {
-          setError("No repositories found in current directory");
-          setPhase("done");
+        if (isCancelRequested()) {
+          setPhase("cancelled");
           return;
         }
 
-        if (options.filter) {
-          repoPaths = filterRepos(repoPaths, options.filter);
-          if (repoPaths.length === 0) {
-            setError(`No repositories match pattern: ${options.filter}`);
-            setPhase("done");
-            return;
-          }
-        }
-
-        setRepos(repoPaths);
-        setProgress({ completed: 0, total: repoPaths.length });
         setPhase("updating");
 
-        if (isDryRun) {
-          const allResults: RepoOperationResult[] = [];
+        if (options.dryRun) {
           const needsUpdate: string[] = [];
-          let completed = 0;
-          let index = 0;
-          let wasCancelled = false;
-
-          const processNext = async (): Promise<void> => {
-            while (index < repoPaths.length) {
-              if (cancelledRef.current) {
-                wasCancelled = true;
-                return;
-              }
-              const currentIndex = index++;
-              const repoPath = repoPaths[currentIndex];
-              const name = repoPath.split("/").pop() || repoPath;
+          const { cancelled } = await run(
+            repoPaths,
+            async (repoPath) => {
+              const name = getRepoName(repoPath);
 
               await fetchRepo(repoPath);
               const status = await getRepoStatus(repoPath);
 
-              let result: RepoOperationResult;
-
               if (!status.hasUpstream) {
-                result = {
+                return {
                   name,
                   success: false,
                   message: "skipped",
                   error: "No upstream configured",
                 };
-              } else if (status.behind > 0 && status.ahead > 0) {
-                result = {
+              }
+              if (status.behind > 0 && status.ahead > 0) {
+                return {
                   name,
                   success: false,
                   message: "would fail",
                   error: `diverged: ${status.ahead} ahead, ${status.behind} behind`,
                 };
-              } else if (status.behind > 0) {
-                result = {
+              }
+              if (status.behind > 0) {
+                needsUpdate.push(repoPath);
+                return {
                   name,
                   success: true,
                   message: "would update",
                   details: `${status.behind} commit(s) behind`,
                 };
-                needsUpdate.push(repoPath);
-              } else {
-                result = {
-                  name,
-                  success: true,
-                  message: "up-to-date",
-                };
               }
-
-              allResults[currentIndex] = result;
-              completed++;
-              setProgress({ completed, total: repoPaths.length });
-              setResults([...allResults.filter(Boolean)]);
-            }
-          };
-
-          const workers = Array(Math.min(parallelCount, repoPaths.length))
-            .fill(null)
-            .map(() => processNext());
-
-          await Promise.all(workers);
-
-          setResults(allResults.filter(Boolean));
+              return { name, success: true, message: "up-to-date" };
+            },
+            concurrency,
+          );
+          if (!isMounted()) return;
           setReposToUpdate(needsUpdate);
 
-          if (wasCancelled) {
+          if (cancelled) {
             setPhase("cancelled");
             return;
           }
@@ -348,37 +238,26 @@ export function PullApp({ options, onComplete }: PullAppProps) {
             setPhase("done");
           }
         } else {
-          await runUpdateOperations(repoPaths, parallelCount);
+          await runLiveUpdate(repoPaths, concurrency);
         }
       } catch (err) {
+        if (!isMounted()) return;
         setError(err instanceof Error ? err.message : String(err));
         setPhase("done");
       }
     }
 
     runUpdate();
-  }, [options, isDryRun, runKey, runUpdateOperations]);
-
-  useEffect(() => {
-    if (reposToUpdate.length > 0 && !isDryRun && phase === "updating") {
-      setProgress({ completed: 0, total: reposToUpdate.length });
-      runUpdateOperations(reposToUpdate, parallel).catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
-        setPhase("done");
-      });
-    }
-  }, [reposToUpdate, isDryRun, phase, runKey, parallel, runUpdateOperations]);
+  }, [options, run, runLiveUpdate, isCancelRequested, isMounted]);
 
   const handleProceedWithLiveRun = useCallback(() => {
-    cancelledRef.current = false;
-    setPhase("updating");
-    setResults([]);
-    setProgress({ completed: 0, total: reposToUpdate.length });
+    resetCancel();
     setError(null);
     setStartTime(Date.now());
     setIsDryRun(false);
-    setRunKey((k) => k + 1);
-  }, [reposToUpdate.length]);
+    setPhase("updating");
+    runLiveUpdate(reposToUpdate, parallel);
+  }, [resetCancel, reposToUpdate, parallel, runLiveUpdate]);
 
   const handleCancelLiveRun = useCallback(() => {
     if (onComplete) {
@@ -388,53 +267,28 @@ export function PullApp({ options, onComplete }: PullAppProps) {
     }
   }, [onComplete]);
 
-  useInput(
-    (input, key) => {
-      if (key.escape) {
-        if (phase === "updating") {
-          cancelledRef.current = true;
-          setPhase("cancelling");
-        } else if ((phase === "done" || phase === "cancelled") && onComplete) {
-          onComplete();
-        }
-      } else if (
-        key.delete &&
-        (phase === "done" || phase === "cancelled") &&
-        onComplete
-      ) {
-        onComplete();
-      }
-    },
-    { isActive: isInteractive() },
-  );
+  const cancel = useCallback(() => {
+    requestCancel();
+    setPhase((p) => (p === "finding" || p === "updating" ? "cancelling" : p));
+  }, [requestCancel]);
+
+  useCommandLifecycle({
+    canCancel: phase === "finding" || phase === "updating",
+    isDone: phase === "done" || phase === "cancelled",
+    onCancel: cancel,
+    onComplete,
+  });
+
+  const buckets = useMemo(() => bucketResults(results), [results]);
 
   if (error) {
-    return (
-      <Box flexDirection="column" padding={1}>
-        <Text color="red">Error: {error}</Text>
-        {onComplete && (
-          <Box marginTop={1}>
-            <Text dimColor>⌫/Esc Back</Text>
-          </Box>
-        )}
-      </Box>
-    );
+    return <ErrorView error={error} showReturnHint={!!onComplete} />;
   }
 
-  if (phase === "finding") {
-    return (
-      <Box padding={1}>
-        <Text color="cyan">
-          <Spinner type="dots" />
-        </Text>
-        <Box marginLeft={1}>
-          <Text>Finding repositories...</Text>
-        </Box>
-      </Box>
-    );
+  if (phase === "finding" || (phase === "cancelling" && repos.length === 0)) {
+    return <FindingView cancelling={phase === "cancelling"} />;
   }
 
-  const buckets = bucketResults(results);
   const updated = buckets.updated.length;
   const upToDate = buckets.upToDate.length;
   const diverged = buckets.diverged.length;
@@ -446,46 +300,21 @@ export function PullApp({ options, onComplete }: PullAppProps) {
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Box marginBottom={1}>
-        <Text bold color="cyan">
-          {showingDryRunResults
+      <OperationHeader
+        title={
+          showingDryRunResults
             ? "Update Check (Dry Run)"
-            : "Updating Repositories"}
-        </Text>
-        <Text dimColor>
-          {" "}
-          • {repos.length} repos • parallel: {parallel}
-        </Text>
-      </Box>
+            : "Updating Repositories"
+        }
+        repoCount={repos.length}
+        parallel={parallel}
+      />
 
       {(phase === "updating" || phase === "cancelling") && (
-        <>
-          <Box marginBottom={1}>
-            <ProgressBar
-              value={progress.completed}
-              total={progress.total}
-              width={40}
-            />
-          </Box>
-          {phase === "cancelling" ? (
-            <Box marginTop={1}>
-              <Text color="yellow">
-                <Spinner type="dots" />
-              </Text>
-              <Box marginLeft={1}>
-                <Text color="yellow">
-                  Cancelling... waiting for in-progress operations to finish
-                </Text>
-              </Box>
-            </Box>
-          ) : (
-            isInteractive() && (
-              <Box marginTop={1}>
-                <Text dimColor>Esc Cancel</Text>
-              </Box>
-            )
-          )}
-        </>
+        <OperationProgress
+          progress={pullRun.progress}
+          cancelling={phase === "cancelling"}
+        />
       )}
 
       {(phase === "updating" || phase === "cancelling") &&
@@ -493,57 +322,30 @@ export function PullApp({ options, onComplete }: PullAppProps) {
         results.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Divider marginTop={0} marginBottom={1} />
-            <ResultsTable results={results} showAll={false} />
+            <PullResults buckets={buckets} showAll={false} />
           </Box>
         )}
 
       {(phase === "done" ||
         phase === "confirmLiveRun" ||
         phase === "cancelled") &&
-        !options.quiet && <ResultsTable results={results} showAll={true} />}
+        !options.quiet && <PullResults buckets={buckets} showAll={true} />}
 
       {phase === "confirmLiveRun" && (
         <Box flexDirection="column">
-          <Divider width={50} />
-          <Box marginTop={1} flexDirection="column">
-            <Text bold>Summary:</Text>
-            <Box>
-              <Box width={25}>
-                <Text>Repositories processed:</Text>
-              </Box>
-              <Text>{repos.length}</Text>
-            </Box>
+          <Summary>
+            <SummaryRow label="Repositories processed" value={repos.length} />
             {updated > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="green">Would update:</Text>
-                </Box>
-                <Text color="green">{updated}</Text>
-              </Box>
+              <SummaryRow label="Would update" value={updated} color="green" />
             )}
-            <Box>
-              <Box width={25}>
-                <Text>Already up-to-date:</Text>
-              </Box>
-              <Text>{upToDate}</Text>
-            </Box>
+            <SummaryRow label="Already up-to-date" value={upToDate} />
             {diverged > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Diverged:</Text>
-                </Box>
-                <Text color="yellow">{diverged}</Text>
-              </Box>
+              <SummaryRow label="Diverged" value={diverged} color="yellow" />
             )}
             {skipped > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Skipped:</Text>
-                </Box>
-                <Text color="yellow">{skipped}</Text>
-              </Box>
+              <SummaryRow label="Skipped" value={skipped} color="yellow" />
             )}
-          </Box>
+          </Summary>
           <Box marginTop={1}>
             <Confirm
               message="Would you like to proceed with the actual update?"
@@ -555,83 +357,39 @@ export function PullApp({ options, onComplete }: PullAppProps) {
         </Box>
       )}
 
-      {/* Summary */}
       {(phase === "done" || phase === "cancelled") && (
-        <Box flexDirection="column">
-          <Divider width={50} />
-          <Box marginTop={1} flexDirection="column">
-            <Text bold>{phase === "cancelled" ? "Cancelled" : "Summary"}:</Text>
-            <Box>
-              <Box width={25}>
-                <Text>Repositories processed:</Text>
-              </Box>
-              <Text>{results.length}</Text>
-            </Box>
-            {updated > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="green">
-                    {isDryRun ? "Would update:" : "Updated:"}
-                  </Text>
-                </Box>
-                <Text color="green">{updated}</Text>
-              </Box>
-            )}
-            <Box>
-              <Box width={25}>
-                <Text>Already up-to-date:</Text>
-              </Box>
-              <Text>{upToDate}</Text>
-            </Box>
-            {diverged > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Diverged:</Text>
-                </Box>
-                <Text color="yellow">{diverged}</Text>
-              </Box>
-            )}
-            {skipped > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Skipped:</Text>
-                </Box>
-                <Text color="yellow">{skipped}</Text>
-              </Box>
-            )}
-            {errors > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="red">Errors:</Text>
-                </Box>
-                <Text color="red">{errors}</Text>
-              </Box>
-            )}
-            {phase === "cancelled" && repos.length - results.length > 0 && (
-              <Box>
-                <Box width={25}>
-                  <Text color="yellow">Not processed:</Text>
-                </Box>
-                <Text color="yellow">{repos.length - results.length}</Text>
-              </Box>
-            )}
-            <Box>
-              <Box width={25}>
-                <Text dimColor>Duration:</Text>
-              </Box>
-              <Text dimColor>{duration}s</Text>
-            </Box>
-          </Box>
-        </Box>
+        <Summary title={phase === "cancelled" ? "Cancelled" : "Summary"}>
+          <SummaryRow label="Repositories processed" value={results.length} />
+          {updated > 0 && (
+            <SummaryRow
+              label={isDryRun ? "Would update" : "Updated"}
+              value={updated}
+              color="green"
+            />
+          )}
+          <SummaryRow label="Already up-to-date" value={upToDate} />
+          {diverged > 0 && (
+            <SummaryRow label="Diverged" value={diverged} color="yellow" />
+          )}
+          {skipped > 0 && (
+            <SummaryRow label="Skipped" value={skipped} color="yellow" />
+          )}
+          {errors > 0 && (
+            <SummaryRow label="Errors" value={errors} color="red" />
+          )}
+          {phase === "cancelled" && repos.length - results.length > 0 && (
+            <SummaryRow
+              label="Not processed"
+              value={repos.length - results.length}
+              color="yellow"
+            />
+          )}
+          <SummaryRow label="Duration" value={`${duration}s`} dimColor />
+        </Summary>
       )}
 
       {phase === "cancelled" && (
-        <Box marginTop={1}>
-          <Text color="yellow">
-            Operation cancelled. {results.length} of {repos.length} repositories
-            processed.
-          </Text>
-        </Box>
+        <CancelledNotice processed={results.length} total={repos.length} />
       )}
 
       {phase === "done" && isDryRun && (
@@ -646,10 +404,8 @@ export function PullApp({ options, onComplete }: PullAppProps) {
         </Box>
       )}
 
-      {(phase === "done" || phase === "cancelled") && onComplete && (
-        <Box marginTop={1}>
-          <Text dimColor>⌫/Esc Back</Text>
-        </Box>
+      {(phase === "done" || phase === "cancelled") && (
+        <ReturnHint visible={!!onComplete} />
       )}
     </Box>
   );
