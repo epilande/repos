@@ -564,9 +564,14 @@ export async function ciConfig(options: ConfigOptions): Promise<void> {
     } catch {
       // keep as string
     }
-    const newConfig = setConfigValue(config, options.set, parsedValue);
+    const result = setConfigValue(config, options.set, parsedValue);
+    if (!result.ok) {
+      console.error(result.message);
+      process.exit(1);
+      return;
+    }
     const location = options.location || "cwd";
-    await saveConfig(newConfig, location);
+    await saveConfig(result.config, location);
     console.log(`Set ${options.set} = ${options.value}`);
     return;
   }
@@ -590,4 +595,5 @@ export async function ciConfig(options: ConfigOptions): Promise<void> {
   console.log(`daysThreshold:    ${config.daysThreshold ?? "(not set)"}`);
   console.log(`parallel:         ${config.parallel ?? "(not set)"}`);
   console.log(`timeout:          ${config.timeout ?? "(not set)"}`);
+  console.log(`diffMaxLines:     ${config.diffMaxLines ?? "(not set)"}`);
 }

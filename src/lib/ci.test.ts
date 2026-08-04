@@ -15,7 +15,10 @@ import {
   ciClone,
 } from "./ci.js";
 import * as github from "./github.js";
-import { createTempRepoDir } from "../../tests/helpers/temp-repos.js";
+import {
+  createTempRepoDir,
+  createEmptyTempDir,
+} from "../../tests/helpers/temp-repos.js";
 import { makeGitHubRepo } from "../../tests/helpers/github-fixtures.js";
 
 // Capture console.log and console.error output
@@ -297,9 +300,116 @@ describe("CI output", () => {
         expect(output).toContain("github.host:");
         expect(output).toContain("parallel:");
         expect(output).toContain("timeout:");
+        expect(output).toContain("diffMaxLines:");
       } finally {
         out.restore();
       }
+    });
+
+    describe("--set", () => {
+      // ciConfig reads and writes .reposrc.json relative to the cwd, so each
+      // test runs inside a throwaway directory.
+      async function inTempCwd(
+        run: (path: string) => Promise<void>,
+      ): Promise<void> {
+        const { path, cleanup } = await createEmptyTempDir();
+        const originalCwd = process.cwd();
+        process.chdir(path);
+        try {
+          await run(path);
+        } finally {
+          process.chdir(originalCwd);
+          await cleanup();
+        }
+      }
+
+      function mockExit() {
+        return spyOn(process, "exit").mockImplementation((() => {
+          throw new Error("process.exit called");
+        }) as never);
+      }
+
+      test("saves a valid value", async () => {
+        await inTempCwd(async (path) => {
+          const out = captureOutput();
+          try {
+            await ciConfig({ set: "parallel", value: "20" });
+            expect(out.output()).toContain("Set parallel = 20");
+
+            const saved = await Bun.file(join(path, ".reposrc.json")).json();
+            expect(saved.parallel).toBe(20);
+          } finally {
+            out.restore();
+          }
+        });
+      });
+
+      test("errors and exits non-zero for an unsupported key", async () => {
+        await inTempCwd(async (path) => {
+          const out = captureOutput();
+          const exitSpy = mockExit();
+          try {
+            await expect(
+              ciConfig({ set: "notARealKey", value: "x" }),
+            ).rejects.toThrow("process.exit called");
+
+            expect(out.errorOutput()).toContain(
+              "Unsupported config key: notARealKey",
+            );
+            expect(out.errorOutput()).toContain("Supported keys:");
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(await Bun.file(join(path, ".reposrc.json")).exists()).toBe(
+              false,
+            );
+          } finally {
+            out.restore();
+            exitSpy.mockRestore();
+          }
+        });
+      });
+
+      test("errors and exits non-zero for an invalid value", async () => {
+        await inTempCwd(async (path) => {
+          const out = captureOutput();
+          const exitSpy = mockExit();
+          try {
+            await expect(
+              ciConfig({ set: "parallel", value: "abc" }),
+            ).rejects.toThrow("process.exit called");
+
+            expect(out.errorOutput()).toContain("Invalid value for parallel");
+            expect(out.errorOutput()).not.toContain("Unsupported config key");
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(await Bun.file(join(path, ".reposrc.json")).exists()).toBe(
+              false,
+            );
+          } finally {
+            out.restore();
+            exitSpy.mockRestore();
+          }
+        });
+      });
+
+      test("accepts a github object", async () => {
+        await inTempCwd(async (path) => {
+          const out = captureOutput();
+          try {
+            await ciConfig({
+              set: "github",
+              value:
+                '{"host":"ghe.example.com","apiUrl":"https://ghe.example.com/api/v3"}',
+            });
+
+            const saved = await Bun.file(join(path, ".reposrc.json")).json();
+            expect(saved.github).toEqual({
+              host: "ghe.example.com",
+              apiUrl: "https://ghe.example.com/api/v3",
+            });
+          } finally {
+            out.restore();
+          }
+        });
+      });
     });
   });
 
